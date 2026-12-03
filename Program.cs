@@ -100,6 +100,10 @@ internal sealed class UsageForm : GlassForm
     private readonly ToolStripMenuItem tiboStatus = new("아직 확인하지 않음") { Enabled = false };
     private readonly ToolStripMenuItem tiboOriginal = new("최근 예고·관찰 X 원문") { Enabled = false };
     private readonly NotifyIcon tray = new() { Text = "Codex 사용량" };
+    private readonly Label forecast = new();
+    private readonly HashSet<string> paceAlertsShown = new();
+    private Icon? trayUsageIcon;
+    private string? lastTrayIconKey;
     private readonly TaskbarBadge taskbarBadge;
     private readonly WidgetSettings settings = LoadSettings();
     private readonly UsageHistoryStore usageHistory = new();
@@ -195,6 +199,16 @@ internal sealed class UsageForm : GlassForm
         AddRow(goRolling);
         AddRow(goWeekly);
         AddRow(goMonthly);
+
+        forecast.AutoSize = false;
+        forecast.AutoEllipsis = false;
+        forecast.TextAlign = ContentAlignment.MiddleLeft;
+        forecast.Font = new Font("Segoe UI", 7.5f);
+        forecast.ForeColor = Color.FromArgb(173, 109, 20);
+        forecast.BackColor = Color.Transparent;
+        forecast.Visible = false;
+        forecast.AccessibleName = "사용량 예측";
+        Controls.Add(forecast);
 
         status.Font = new Font("Segoe UI", 7.5f);
         status.AutoSize = true;
@@ -323,6 +337,9 @@ internal sealed class UsageForm : GlassForm
             if (settings.ShowOpenCodeGo && goGeneration == Interlocked.Read(ref goKeyGeneration))
                 ApplyGo(goTask.Result, alerts, alertChanges);
             RecordUsageHistory(CaptureHistoryPoints(codexSucceeded, goSucceeded));
+            var forecasts = UpdateForecast();
+            var paceAlert = FindPaceAlert(forecasts);
+            if (paceAlert is { } pace) alerts.Add(pace.Text);
             RecordDiagnostics(refreshWatch.Elapsed, !settings.ShowCodex || codexSucceeded,
                 !settings.ShowOpenCodeGo || goApiKey is null || goSucceeded);
 
@@ -331,7 +348,10 @@ internal sealed class UsageForm : GlassForm
             KeepOnScreen(Screen.FromControl(this));
             var settingsSaved = AlertStateTransaction.Apply(settings.Alerts, alertChanges, SavePosition);
             if (ShouldShowUsageAlerts(settingsSaved, alerts.Count))
+            {
+                if (paceAlert is { } paceToMark) paceAlertsShown.Add(paceToMark.Key);
                 tray.ShowBalloonTip(10000, "사용량 알림", string.Join("\n", alerts), ToolTipIcon.Warning);
+            }
             UpdateTrayText();
             taskbarBadge.Update(TaskbarRows(), codexStale || goStale);
             if (!settingsSaved)
@@ -567,6 +587,93 @@ internal sealed class UsageForm : GlassForm
             parts.Add($"Go {100 - Math.Clamp(lowest.UsedPercent, 0, 100)}%");
         }
         tray.Text = parts.Count == 0 ? "Codex 사용량" : "Codex 사용량 · " + string.Join(" · ", parts);
+        UpdateTrayIcon();
+    }
+
+    /// <summary>가장 빠듯한 잔여량 하나를 트레이 아이콘에 표시한다.</summary>
+    private int? TrayRemaining()
+    {
+        var values = new List<int>(6);
+        if (settings.ShowCodex && codexUsage is { } usage)
+        {
+            values.Add(100 - Math.Clamp(usage.Primary.UsedPercent, 0, 100));
+            if (usage.Secondary is { } secondary)
+                values.Add(100 - Math.Clamp(secondary.UsedPercent, 0, 100));
+        }
+        if (settings.ShowOpenCodeGo && goWindows is { Count: > 0 } windows)
+            values.AddRange(windows.Select(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)));
+        return values.Count == 0 ? null : values.Min();
+    }
+
+    /// <summary>표시 중인 서비스가 실패했을 때만 아이콘을 회색으로 바꾼다.</summary>
+    private bool TrayStale() => (settings.ShowCodex && codexStale) || (settings.ShowOpenCodeGo && goStale);
+
+    private void UpdateTrayIcon()
+    {
+        var remaining = TrayRemaining();
+        var stale = TrayStale();
+        var key = remaining is null ? "none" : $"{remaining}:{stale}";
+        if (key == lastTrayIconKey) return;
+        Icon? next;
+        try { next = remaining is null ? null : TrayUsageIcon.Create(remaining, stale); }
+        catch (Exception error) when (error is ExternalException or ArgumentException or InvalidOperationException) { return; }
+        lastTrayIconKey = key;
+        tray.Icon = next ?? Icon;
+        var previous = trayUsageIcon;
+        trayUsageIcon = next;
+        previous?.Dispose();
+    }
+
+    /// <summary>최근 기록으로 소진 예상과 주간 페이스를 다시 계산해 창 아래에 한 줄로 표시한다.</summary>
+    private IReadOnlyList<UsageForecast> UpdateForecast()
+    {
+        UsageForecastSummary? summary = null;
+        var forecasts = Array.Empty<UsageForecast>();
+        if (!settings.ShowCodex && !settings.ShowOpenCodeGo)
+        {
+            forecast.Text = string.Empty;
+            forecast.AccessibleDescription = string.Empty;
+            return forecasts;
+        }
+        try
+        {
+            var now = DateTimeOffset.Now;
+            var points = usageHistory.Load(TimeSpan.FromDays(8), now);
+            forecasts = UsageForecastCalculator.Build(points, now)
+                .Where(forecast => forecast.Service switch
+                {
+                    // 조회가 실패한 서비스는 오래된 잔여량으로 페이스를 계산하지 않는다.
+                    "Codex" => settings.ShowCodex && !codexStale,
+                    "Go" => settings.ShowOpenCodeGo && !goStale,
+                    _ => false
+                })
+                .ToArray();
+            summary = UsageForecastCalculator.Summarize(forecasts, now);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        forecast.Text = summary?.Text ?? string.Empty;
+        forecast.ForeColor = summary?.Urgent == true ? RemainingColor(5) : Color.FromArgb(173, 109, 20);
+        forecast.AccessibleDescription = forecast.Text;
+        return forecasts;
+    }
+
+    /// <summary>주간 페이스를 크게 벗어난 경우 리셋 주기마다 한 번만 알린다.</summary>
+    private (string Key, string Text)? FindPaceAlert(IReadOnlyList<UsageForecast> forecasts)
+    {
+        var now = DateTimeOffset.Now;
+        if (settings.QuietHours.IsQuiet(now)) return null;
+        foreach (var forecast in forecasts
+            .Where(UsageForecastCalculator.IsPaceWarning)
+            .OrderByDescending(forecast => forecast.PaceDeltaPercent))
+        {
+            var policyKey = forecast.Service == "Codex" ? $"codex:{forecast.Key}" : $"go:{forecast.Key}";
+            if (!settings.AlertPolicies.Get(policyKey).Enabled) continue;
+            var key = $"pace:{forecast.Service}:{forecast.Key}:{forecast.ResetsAt}";
+            if (paceAlertsShown.Contains(key)) continue;
+            var delta = (int)Math.Round(forecast.PaceDeltaPercent);
+            return (key, $"{UsageForecastCalculator.DisplayName(forecast)} 페이스보다 {delta}%p 빠릅니다.");
+        }
+        return null;
     }
 
     /// <summary>
@@ -781,7 +888,18 @@ internal sealed class UsageForm : GlassForm
         }
 
         var bottom = AllRows().Where(row => row.Shown).Select(row => row.Reset.Bottom).DefaultIfEmpty(y).Max();
-        status.Location = new Point(LogicalToDeviceUnits(15), Math.Max(Math.Max(y, bottom) + LogicalToDeviceUnits(8), LogicalToDeviceUnits(SectionTop + 6)));
+        var summaryTop = Math.Max(Math.Max(y, bottom) + LogicalToDeviceUnits(8), LogicalToDeviceUnits(SectionTop + 6));
+        var hasForecast = forecast.Text.Length > 0;
+        forecast.Visible = hasForecast;
+        var forecastWidth = Math.Max(LogicalToDeviceUnits(40), width - LogicalToDeviceUnits(30));
+        var forecastHeight = hasForecast
+            ? Math.Max(LogicalToDeviceUnits(16),
+                TextRenderer.MeasureText(forecast.Text, forecast.Font, new Size(forecastWidth, int.MaxValue),
+                    TextFormatFlags.WordBreak).Height)
+            : 0;
+        forecast.SetBounds(LogicalToDeviceUnits(15), summaryTop, forecastWidth, forecastHeight);
+        var statusTop = hasForecast ? forecast.Bottom + LogicalToDeviceUnits(4) : summaryTop;
+        status.Location = new Point(LogicalToDeviceUnits(15), statusTop);
         ClientSize = new Size(Math.Max(width, status.Right + LogicalToDeviceUnits(15)), status.Bottom + LogicalToDeviceUnits(9));
         KeepOnScreen(Screen.FromControl(this));
     }
@@ -1192,6 +1310,7 @@ internal sealed class UsageForm : GlassForm
             return;
         }
         status.Text = StatusText();
+        UpdateForecast();
         FitUsageLayout();
         UpdateTrayText();
         taskbarBadge.Update(TaskbarRows(), codexStale || goStale);
@@ -1684,6 +1803,8 @@ internal sealed class UsageForm : GlassForm
             tray.Visible = false;
             tray.ContextMenuStrip?.Dispose();
             tray.Dispose();
+            trayUsageIcon?.Dispose();
+            trayUsageIcon = null;
             taskbarBadge.Dispose();
             Icon?.Dispose();
         }

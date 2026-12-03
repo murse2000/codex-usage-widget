@@ -4,6 +4,8 @@
 
 트레이의 `사용량 기록·그래프`에서 최근 24시간·7일·30일 사용량 추세를 볼 수 있습니다. 성공한 갱신 데이터를 로컬에 30일간 보관하며, 리셋 주기가 바뀌면 선을 끊어 이전 주기와 새 주기를 구분합니다. `알림 정책…`에서는 다섯 구간의 알림 사용 여부, 경고·위험 임계값, 반복 간격과 방해 금지 시간을 설정합니다. `성능 진단…`에서는 WorkingSet·Private Bytes·GC 힙·스레드·핸들·갱신 시간·UIA 조회 시간·app-server PID를 최근 7일 기록과 함께 확인합니다.
 
+최근 8일 기록으로 현재 리셋 주기의 소모 속도를 계산해, 리셋 전에 소진될 것으로 예상되면 창 아래에 `예상 소진 Codex 5시간 23:10`처럼 표시합니다. 주간 한도는 경과 시간과 사용률을 비교해 `주간 페이스 +12%p`로 알려주며, 10%p 이상 앞서면 해당 초기화 주기에 한 번 트레이 알림을 보냅니다. 트레이 아이콘에는 표시 중인 한도 중 가장 빠듯한 잔여량을 숫자로 표시하고(30% 미만 노랑, 10% 미만 빨강, 조회 실패 회색), 툴팁에는 서비스별 잔여량을 함께 적습니다.
+
 OpenCode Go 목록은 API 키가 입력되어 있고 그 키로 사용량 조회가 인증될 때만 나타납니다. 키가 없거나 인증되지 않으면 Codex 목록만 표시하고, 인증에 실패한 경우 상태줄에 `Go 키 인증 실패`만 남깁니다. 키는 `위젯 설정`의 `OpenCode Go API 키` 입력란에서 저장하거나 지울 수 있으며, 저장 시 실제 조회로 키를 먼저 확인합니다. 사용률은 OpenCode Go가 알려주는 사용률을 그대로 뒤집어(100% − 사용률) 잔여량으로 표시하고, 월간 한도는 `월간 한도` 행으로 구분합니다.
 
 위젯은 한 번에 하나만 실행됩니다. 이미 실행 중인 상태에서 실행 파일을 다시 실행하면 새 인스턴스는 종료되고, 숨겨져 있던 기존 위젯 창이 다시 나타납니다.
@@ -57,10 +59,11 @@ Copy-Item obj/publish/CodexUsageWidget.exe . -Force
 dotnet run --project tests/LayoutVerification.csproj -c Release
 ```
 
-사용량 히스토리 보관·리셋 분할·다운샘플링·그래프 UI, 구간별 알림 정책·방해 금지·저장 롤백, 성능 진단 보관·민감정보 가림·추세 UI 검증:
+사용량 히스토리 보관·리셋 분할·다운샘플링·그래프 UI, 소진 예측·주간 페이스·트레이 아이콘, 구간별 알림 정책·방해 금지·저장 롤백, 성능 진단 보관·민감정보 가림·추세 UI 검증:
 
 ```powershell
 dotnet run --project tests/LayoutVerification.csproj -c Release -- --history
+dotnet run --project tests/LayoutVerification.csproj -c Release -- --forecast
 dotnet run --project tests/LayoutVerification.csproj -c Release -- --alert-policy
 dotnet run --project tests/LayoutVerification.csproj -c Release -- --diagnostics
 ```

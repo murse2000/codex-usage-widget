@@ -73,6 +73,11 @@ internal static class Program
             HistoryVerification.Run();
             return;
         }
+        if (args.Contains("--forecast"))
+        {
+            ForecastVerification.Run();
+            return;
+        }
         if (args.Contains("--alert-policy"))
         {
             AlertPolicyVerification.Run();
@@ -104,6 +109,9 @@ internal static class Program
             CheckNullSettingsNormalized(settingsPath);
             CheckCorruptSettingsIsolated(settingsPath);
             CheckBadgeTime();
+            CheckTrayIcon(form);
+            CheckForecastLayout(form);
+            CheckForecastIntegration(form);
             CheckWindowDragBehavior();
             CheckHiddenLayout(form);
             CheckShowMessage(form);
@@ -219,6 +227,96 @@ internal static class Program
         Check((string)method.Invoke(null, new object[] { 10080, TimeSpan.FromHours(59.5) })! == "(59시간)", "주간 초기화는 시간 단위 표시");
         Check((string)method.Invoke(null, new object[] { 300, TimeSpan.FromMinutes(245) })! == "(245분)", "5시간 초기화는 분 단위 표시");
         Check((string)method.Invoke(null, new object[] { 0, TimeSpan.FromHours(10 * 24 + 19) })! == "(10일 19시간)", "월간 초기화는 일·시간 표시");
+    }
+
+    private static void CheckTrayIcon(Form form)
+    {
+        SetState(form, 2, 3);
+        var remaining = (int?)FormType.GetMethod("TrayRemaining", Private)!.Invoke(form, null);
+        Check(remaining == 28, "트레이 아이콘은 가장 빠듯한 잔여량 선택");
+        FormType.GetMethod("UpdateTrayText", Private)!.Invoke(form, null);
+        var tray = (NotifyIcon)FormType.GetField("tray", Private)!.GetValue(form)!;
+        Check(tray.Icon is not null && tray.Text.Contains("Go 28%", StringComparison.Ordinal),
+            "트레이 아이콘과 툴팁 갱신");
+        Check(FormType.GetField("trayUsageIcon", Private)!.GetValue(form) is Icon, "트레이 사용량 아이콘 생성");
+
+        var settings = FormType.GetField("settings", Private)!.GetValue(form)!;
+        var showCodex = settings.GetType().GetProperty("ShowCodex")!;
+        var showGo = settings.GetType().GetProperty("ShowOpenCodeGo")!;
+        var previousCodex = (bool)showCodex.GetValue(settings)!;
+        var previousGo = (bool)showGo.GetValue(settings)!;
+        var staleField = FormType.GetField("codexStale", Private)!;
+        var previousStale = (bool)staleField.GetValue(form)!;
+        showCodex.SetValue(settings, false);
+        showGo.SetValue(settings, true);
+        staleField.SetValue(form, true);
+        var trayStale = FormType.GetMethod("TrayStale", Private)!;
+        Check(!(bool)trayStale.Invoke(form, null)!, "숨긴 서비스의 실패 상태는 트레이 색에 반영하지 않음");
+        showCodex.SetValue(settings, previousCodex);
+        showGo.SetValue(settings, previousGo);
+        staleField.SetValue(form, previousStale);
+    }
+
+    private static void CheckForecastLayout(Form form)
+    {
+        SetState(form, 2, 3);
+        var forecast = Field<Label>(form, "forecast");
+        forecast.Text = "예상 소진 Codex 5시간 23:10 · 주간 페이스 +12%p";
+        Fit(form);
+        Check(forecast.Visible && form.ClientRectangle.Contains(forecast.Bounds), "예측 문구가 창 안에 표시");
+        Check(Status(form).Top >= forecast.Bottom, "예측 문구와 상태줄 겹침 없음");
+        Directory.CreateDirectory("obj/layout-verification");
+        SaveImage(form, "forecast.png");
+        forecast.Text = string.Empty;
+        Fit(form);
+        Check(!forecast.Visible, "예측 문구가 없으면 숨김");
+    }
+
+    private static void CheckForecastIntegration(Form form)
+    {
+        var store = Field<UsageHistoryStore>(form, "usageHistory");
+        var staleField = FormType.GetField("codexStale", Private)!;
+        var previousStale = (bool)staleField.GetValue(form)!;
+        staleField.SetValue(form, false);
+        store.DeleteAll();
+        var now = DateTimeOffset.Now;
+        var reset = now.AddHours(4).ToUnixTimeSeconds();
+        store.Record(new[]
+        {
+            new UsageHistoryPoint(now.AddMinutes(-45).ToUnixTimeSeconds(), "Codex", "300", "5시간", 80, reset),
+            new UsageHistoryPoint(now.AddMinutes(-15).ToUnixTimeSeconds(), "Codex", "300", "5시간", 50, reset)
+        });
+        var method = FormType.GetMethod("UpdateForecast", Private)!;
+        var forecasts = (IReadOnlyList<UsageForecast>)method.Invoke(form, null)!;
+        var forecast = Field<Label>(form, "forecast");
+        Check(forecasts.Count == 1 && forecast.Text.Contains("예상 소진", StringComparison.Ordinal),
+            "히스토리 기록에서 예측 문구 갱신");
+
+        staleField.SetValue(form, true);
+        var stale = (IReadOnlyList<UsageForecast>)method.Invoke(form, null)!;
+        Check(stale.Count == 0 && forecast.Text.Length == 0, "조회 실패 서비스는 예측에서 제외");
+        staleField.SetValue(form, previousStale);
+
+        var alertMethod = FormType.GetMethod("FindPaceAlert", Private)!;
+        var paceReset = now.AddDays(5).ToUnixTimeSeconds();
+        var sample = new UsageForecast("Codex", "10080", "주간", 50, paceReset,
+            DateTimeOffset.FromUnixTimeSeconds(paceReset), null, 0, 21, true);
+        var shown = Field<HashSet<string>>(form, "paceAlertsShown");
+        shown.Clear();
+        var first = alertMethod.Invoke(form, new object[] { new[] { sample } });
+        Check(first is not null, "주간 페이스 경고 생성");
+        var key = (string)first!.GetType().GetField("Item1")!.GetValue(first)!;
+        var text = (string)first.GetType().GetField("Item2")!.GetValue(first)!;
+        Check(text.Contains("Codex 주간 페이스보다 21%p 빠릅니다", StringComparison.Ordinal),
+            "주간 페이스 경고 문구");
+        shown.Add(key);
+        Check(alertMethod.Invoke(form, new object[] { new[] { sample } }) is null,
+            "같은 초기화 주기에는 페이스 경고를 반복하지 않음");
+        shown.Clear();
+
+        store.DeleteAll();
+        forecast.Text = string.Empty;
+        Fit(form);
     }
 
     private static void CheckHiddenLayout(Form form)
