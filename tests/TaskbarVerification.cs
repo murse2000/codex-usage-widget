@@ -469,12 +469,20 @@ internal static class TaskbarVerification
             var monitors = menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "표시 모니터");
             monitors.DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text?.StartsWith(screen.DeviceName + " ") == true).PerformClick();
             menu.Close();
+            Wait(() => !menu.Visible);
             Wait(() => Button(badge) is { IsDisposed: false, Visible: true } button
                 && Screen.FromHandle(GetParent(button.Handle)).DeviceName == screen.DeviceName);
             Check(Screen.FromControl(form).DeviceName == screen.DeviceName, "선택한 모니터로 바탕화면 위젯 이동");
             var button = Button(badge)!;
             var point = button.PointToScreen(new Point(button.Width / 2, button.Height / 2));
             Check(screen.Bounds.Contains(point), "선택한 모니터의 작업표시줄로 표시 이동");
+            // 메뉴 닫힘 애니메이션이 끝나기 전에는 그 창이 버튼 위를 덮을 수 있다.
+            var hitDeadline = DateTime.UtcNow.AddSeconds(3);
+            while (WindowFromPoint(point) != button.Handle && DateTime.UtcNow < hitDeadline)
+            {
+                Application.DoEvents();
+                Thread.Sleep(20);
+            }
             RightClick(button, point);
             Check(menu.Visible && screen.Bounds.Contains(menu.Bounds), "이동한 작업표시줄에서도 실제 우클릭 메뉴 표시");
             menu.Close();
