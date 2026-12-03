@@ -108,7 +108,7 @@ internal static class GoVerification
             {
                 var settings = FormType.GetField("settings", Instance)!.GetValue(form)!;
                 settings.GetType().GetProperty("ShowCodex")!.SetValue(settings, true);
-                FormType.GetMethod("SetService", Instance)!.Invoke(form, new object?[] { false, null });
+                FormType.GetMethod("SetService", Instance)!.Invoke(form, new object?[] { false, null, null });
                 Check((bool)settings.GetType().GetProperty("ShowCodex")!.GetValue(settings)!, "서비스 표시 저장 실패 시 이전 값 유지");
                 settings.GetType().GetProperty("OpenCodeGoKey")!.SetValue(settings, "encrypted");
                 FormType.GetField("goApiKey", Instance)!.SetValue(form, "old-key");

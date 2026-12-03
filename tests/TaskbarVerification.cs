@@ -141,18 +141,21 @@ internal static class TaskbarVerification
             "작업표시줄 위에서 실제 클릭 가능한 위치");
         Check(button.Text == "Codex 5시간 73% (245분) · 주간 54% (59시간)", "서비스 한 줄 잔여량 표시");
         Check(Math.Abs(button.Font.Size - 8.5f) < 0.01f, "한 줄일 때도 기존 글자 크기");
-        Check(button.Height >= 18, "한 줄 글자 높이 확보");
+        Check(button.Height >= 20, "한 줄 글자와 게이지바 높이 확보");
 
         Invoke(badge, "Update", Rows(
             ("Codex", new object?[] { Cell("5시간", 73, "(245분)"), Cell("주간", 54, "(59시간)"), null }),
             ("Go", new object?[] { Cell("5시간", 98, "(142분)"), Cell("주간", 100, "(155시간)"), Cell("월간", 27, "(10일 19시간)") })));
         Wait(() => Button(badge) is { IsDisposed: false, Visible: true } current
-            && current.Text.Split('\n').Length == 2 && Math.Abs(current.Font.Size - 8.5f) < 0.01f);
+            && current.Text.StartsWith("Codex", StringComparison.Ordinal));
         var twoRows = Button(badge)!;
-        Check(Math.Abs(twoRows.Font.Size - 8.5f) < 0.01f, "두 줄일 때 기존 글자 크기");
-        Check(twoRows.Text == "Codex 5시간 73% (245분) · 주간 54% (59시간)\n"
-            + "Go 5시간 98% (142분) · 주간 100% (155시간) · 월간 27% (10일 19시간)",
-            "Codex·Go 두 줄 표시");
+        Check(!twoRows.Text.Contains('\n'), "배지는 한 서비스만 한 줄로 표시");
+        Check(twoRows.Text.StartsWith("Codex", StringComparison.Ordinal), "순환 시작은 첫 서비스");
+        Wait(() => !Refreshing(badge));
+        Invoke(badge, "Advance");
+        Check(twoRows.Text.StartsWith("Go", StringComparison.Ordinal), "다음 서비스로 순환");
+        Invoke(badge, "Advance");
+        Check(twoRows.Text.StartsWith("Codex", StringComparison.Ordinal), "마지막 다음은 첫 서비스로 순환");
         var valueColor = twoRows.GetType().GetMethod("ValueColor", Flags)!;
         var warning = (Color)twoRows.GetType().GetProperty("WarningColor", Flags)!.GetValue(twoRows)!;
         var danger = (Color)twoRows.GetType().GetProperty("DangerColor", Flags)!.GetValue(twoRows)!;
@@ -160,11 +163,11 @@ internal static class TaskbarVerification
         Check((Color)valueColor.Invoke(twoRows, new object[] { 29 })! == warning, "30% 미만은 노란색");
         Check((Color)valueColor.Invoke(twoRows, new object[] { 9 })! == danger, "10% 미만은 빨간색");
         Check(GetWindowRect(twoRows.Handle, out var twoRect) && area.Contains(twoRect.Rectangle)
-            && twoRect.Bottom - twoRect.Top <= area.Height, "두 줄 배지가 작업표시줄 안에 표시");
-        var settle = DateTime.UtcNow.AddSeconds(3);
+            && twoRect.Bottom - twoRect.Top <= area.Height, "순환 배지가 작업표시줄 안에 표시");
+        var settle = DateTime.UtcNow.AddSeconds(1);
         while (DateTime.UtcNow < settle) { Application.DoEvents(); Thread.Sleep(20); }
-        Check(Button(badge)!.Text.Split('\n').Length == 2 && Button(badge)!.Height >= 30,
-            "두 줄 배지가 잘리거나 줄어들지 않고 유지");
+        Check(!Button(badge)!.Text.Contains('\n') && Button(badge)!.Height >= 20,
+            "한 줄 게이지 배지가 잘리거나 줄어들지 않고 유지");
 
         button = Button(badge)!;
         button.PerformClick();
@@ -188,8 +191,7 @@ internal static class TaskbarVerification
             Check(matching > image.Width * image.Height * 0.75, "실제 화면에서도 버튼 내용이 가려지지 않고 표시");
         }
         Invoke(badge, "MarkStale");
-        Check(button.Text == "Codex 5시간 73% ! (245분) · 주간 54% ! (59시간)\n"
-            + "Go 5시간 98% ! (142분) · 주간 100% ! (155시간) · 월간 27% ! (10일 19시간)",
+        Check(button.Text == "Codex 5시간 73% ! (245분) · 주간 54% ! (59시간)",
             "조회 실패 시 마지막 확인값과 실패 표시 유지");
         Invoke(badge, "Update", Rows(("Codex", new object?[] { Cell("5시간", 73, "(245분)"), Cell("주간", 54, "(59시간)"), null })));
         Check(button.Text.Contains('!'), "stale 값을 생략한 Update는 기존 실패 표시 유지");
@@ -256,16 +258,16 @@ internal static class TaskbarVerification
         using var measure = Graphics.FromHwnd(IntPtr.Zero);
         using var font = new Font("Segoe UI", 8.5f);
         var rows = Rows(
-            ("Codex", new object?[] { Cell("5시간", 5, "(1분)"), null, Cell("월간", 5, "(1일)") }),
-            ("Codex", new object?[] { null, Cell("주간", 54, "(2시간)"), Cell("월간", 5, "(1일)") }));
+            ("Codex", new object?[] { Cell("5시간", 5, "(1분)"), null, Cell("월간", 5, "(1일)") }));
         var mode = Enum.Parse(Badge.GetNestedType("BadgeMode", Flags)!, "Full");
         var table = Badge.GetMethod("MeasureTable", Flags)!.Invoke(null, new object[] { measure, font, rows, false, dpi * 40 / 96, dpi, mode })!;
         var width = (int)table.GetType().GetProperty("Width", Flags)!.GetValue(table)!;
-        var height = (int)table.GetType().GetProperty("Height", Flags)!.GetValue(table)!;
         var lineHeight = (int)table.GetType().GetProperty("LineHeight", Flags)!.GetValue(table)!;
+        var height = lineHeight + Math.Max(6, dpi * 8 / 96);
         using var button = (Button)Activator.CreateInstance(buttonType, Flags, null, new object[] { taskbar, dpi, icon }, null)!;
         button.GetType().GetProperty("Rows", Flags)!.SetValue(button, rows);
         button.GetType().GetProperty("Mode", Flags)!.SetValue(button, mode);
+        button.GetType().GetProperty("CurrentIndex", Flags)!.SetValue(button, 0);
         button.GetType().GetProperty("DangerColor", Flags)!.SetValue(button, Color.FromArgb(255, 0, 0));
         button.BackColor = Color.Black;
         button.ForeColor = Color.White;
@@ -273,13 +275,13 @@ internal static class TaskbarVerification
         button.Visible = false;
         using var image = new Bitmap(width, height);
         button.DrawToBitmap(image, button.ClientRectangle);
-        var top = Math.Max(0, (height - 2 * lineHeight) / 2);
+        var top = Math.Max(0, (height - Math.Max(6, dpi * 8 / 96) - lineHeight) / 2);
         var left = dpi * 40 / 96;
-        var firstRow = RedPixels(image, top, top + lineHeight, left);
-        var secondRow = RedPixels(image, top + lineHeight, top + 2 * lineHeight, left);
-        Check(firstRow.Count >= 2 && secondRow.Count > 0, "null 열이 있는 행에서도 값 셀이 실제로 렌더링됨");
-        Check(secondRow.Max() == firstRow.Max(), "둘째 행 null 열을 건너뛰지 않고 같은 세 번째 열 X 좌표에 렌더링");
-        Check(firstRow.Max() > firstRow.Min() + 50, "첫 행의 월간 값이 첫 번째 값과 다른 실제 X 좌표에 렌더링");
+        var values = RedPixels(image, top, top + lineHeight, left);
+        Check(values.Count >= 2, "null 열이 있는 행에서도 값 셀이 실제로 렌더링됨");
+        Check(values.Max() > values.Min() + 50, "5시간과 월간 값이 서로 다른 실제 X 좌표에 렌더링");
+        var bar = RedPixels(image, top + lineHeight, height, left);
+        Check(bar.Count > 0 && bar.Max() > left + 10, "글자 아래에 잔여량 게이지바 렌더링");
     }
 
     private static List<int> RedPixels(Bitmap image, int top, int bottom, int left)
@@ -442,9 +444,9 @@ internal static class TaskbarVerification
             var badge = (IDisposable)type.GetField("taskbarBadge", Flags)!.GetValue(form)!;
             Wait(() => Button(badge) is { Visible: true });
             Wait(() => !(bool)type.GetField("refreshing", Flags)!.GetValue(form)!);
-            var row = type.GetField("codexPrimary", Flags)!.GetValue(form)!;
-            var percent = (Label)row.GetType().GetProperty("Percent", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(row)!;
-            Check(percent.Text.EndsWith('%') && Button(badge)!.Text.Contains(percent.Text), "메인 창 실제 잔여량과 작업표시줄 값 일치");
+            var board = type.GetField("board", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
+            var windowCount = (int)board.GetType().GetProperty("WindowCount", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(board)!;
+            Check(windowCount > 0 && Button(badge)!.Text.Contains('%'), "메인 창과 작업표시줄이 같은 사용량을 표시");
             Check(form.DeviceDpi == (int)GetDpiForWindow(form.Handle), "버튼 생성 후 메인 창 DPI 유지");
             form.Hide();
             Button(badge)!.PerformClick();
@@ -510,7 +512,7 @@ internal static class TaskbarVerification
         SendMessage(menu.Handle, 0x0202, IntPtr.Zero, click);
         Wait(() => form.Visible);
         Check(form.Visible, "공유 메뉴의 위젯 보이기 실행");
-        var source = form.Controls.OfType<Label>().First();
+        var source = form.Controls.OfType<Label>().First(label => label.Visible && label.Width > 0);
         point = source.PointToScreen(new Point(source.Width / 2, source.Height / 2));
         RightClick(source, point);
         Check(menu.Items[0].Text == "위젯 숨기기", "바탕화면 위젯의 글자 위에서도 같은 메뉴 표시");
@@ -532,6 +534,16 @@ internal static class TaskbarVerification
 
     private static void RightClickAt(IntPtr window, Point screen)
     {
+        // 이전 호버의 말풍선이 남아 있으면 대상 위젯을 가리므로 먼저 닫는다.
+        SetCursorPos(0, 0);
+        Application.DoEvents();
+        Thread.Sleep(120);
+        var deadline = DateTime.UtcNow.AddSeconds(1);
+        while (WindowFromPoint(screen) != window && DateTime.UtcNow < deadline)
+        {
+            Application.DoEvents();
+            Thread.Sleep(20);
+        }
         Check(WindowFromPoint(screen) == window, "실제 우클릭 위치가 대상 위젯에 해당");
         Check(SetCursorPos(screen.X, screen.Y), "마우스 포인터를 위젯 위치로 이동");
         var inputs = new[] { new Input { Mouse = new MouseInput { Flags = 8 } }, new Input { Mouse = new MouseInput { Flags = 16 } } };

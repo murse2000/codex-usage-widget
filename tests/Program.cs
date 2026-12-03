@@ -78,6 +78,11 @@ internal static class Program
             ForecastVerification.Run();
             return;
         }
+        if (args.Contains("--claude"))
+        {
+            ClaudeVerification.Run();
+            return;
+        }
         if (args.Contains("--alert-policy"))
         {
             AlertPolicyVerification.Run();
@@ -124,31 +129,34 @@ internal static class Program
                 foreach (var (codexRows, goRows) in new[] { (1, 0), (2, 0), (2, 3) })
                 {
                     SetState(form, codexRows, goRows);
-                    var primary = ResetLabel(form, "codexPrimary");
-                    var secondary = ResetLabel(form, "codexSecondary");
-                    var goMonthly = ResetLabel(form, "goMonthly");
-                    var original = (Font)primary.Font.Clone();
-                    retainedFonts.Add(original);
+                    var status = Field<Label>(form, "status");
+                    var forecast = Field<Label>(form, "forecast");
+                    var originalStatus = (Font)status.Font.Clone();
+                    var originalForecast = (Font)forecast.Font.Clone();
+                    retainedFonts.Add(originalStatus);
+                    retainedFonts.Add(originalForecast);
                     var fonts = new List<Font>();
                     try
                     {
                         foreach (var fontScale in new[] { 1f, 1.25f, 1.5f, 2f })
                         {
-                            var font = new Font(original.FontFamily, original.Size * fontScale, original.Style);
-                            fonts.Add(font);
-                            foreach (var label in new[] { primary, secondary, goMonthly }) label.Font = font;
-                            foreach (var label in new[] { primary, secondary, goMonthly })
-                                label.Text = "12/31 23:59 (999일 23시간 남음)";
+                            var statusFont = new Font(originalStatus.FontFamily, originalStatus.Size * fontScale, originalStatus.Style);
+                            var forecastFont = new Font(originalForecast.FontFamily, originalForecast.Size * fontScale, originalForecast.Style);
+                            fonts.Add(statusFont);
+                            fonts.Add(forecastFont);
+                            status.Font = statusFont;
+                            forecast.Font = forecastFont;
+                            status.Text = "3분마다 갱신 · 12:30 · Claude 로그인 필요";
                             Fit(form);
-                            CheckRows(form);
-                            foreach (var label in new[] { primary, secondary, goMonthly }.Where(label => label.Visible))
-                                CheckText(form, label);
-                            Check(Status(form).Top >= LastReset(form).Bottom, "초기화 문구와 상태줄 겹침 없음");
+                            CheckBoard(form);
+                            Check(form.ClientRectangle.Contains(status.Bounds), "상태줄이 창 내부에 표시");
+                            Check(Status(form).Top >= BoardScroll(form).Bottom, "사용량 카드와 상태줄 겹침 없음");
                         }
                     }
                     finally
                     {
-                        primary.Font = secondary.Font = goMonthly.Font = original;
+                        status.Font = originalStatus;
+                        forecast.Font = originalForecast;
                         foreach (var font in fonts) font.Dispose();
                     }
                     SetState(form, codexRows, goRows);
@@ -156,7 +164,8 @@ internal static class Program
                     Fit(form);
                     SaveImage(form, $"main-{dpi}-{codexRows}-{goRows}.png");
                 }
-                CheckGoHidden(form);
+                CheckServiceVisibility(form);
+                CheckClaudeRows(form);
                 CheckSparseTaskbarColumns(form);
                 CheckHistoryIntegration(form);
                 CheckAlertPolicyIntegration(form);
@@ -200,25 +209,21 @@ internal static class Program
             add.Invoke(list, new[] { Activator.CreateInstance(goType, new object[] { "monthly", "월간 한도", 72, 0, now.AddDays(10).ToUnixTimeSeconds() }) });
             FormType.GetField("goWindows", Private)!.SetValue(form, list);
         }
-        FormType.GetMethod("RenderCodex", Private)!.Invoke(form, null);
-        FormType.GetMethod("RenderGo", Private)!.Invoke(form, null);
+        FormType.GetField("claudeWindows", Private)!.SetValue(form, null);
+        FormType.GetField("claudeStale", Private)!.SetValue(form, false);
+        FormType.GetMethod("RenderBoard", Private)!.Invoke(form, null);
         Fit(form);
     }
 
-    private static void CheckRows(Form form)
+    private static void CheckBoard(Form form)
     {
-        var rows = new[] { "codexPrimary", "codexSecondary", "goRolling", "goWeekly", "goMonthly" };
-        foreach (var name in rows)
-        {
-            var row = Row(form, name);
-            if (!(bool)row.GetType().GetProperty("Shown", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(row)!) continue;
-            foreach (var part in new[] { "Name", "Percent", "Bar", "ResetCaption", "Reset" })
-            {
-                var control = (Control)row.GetType().GetProperty(part, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(row)!;
-                Check(control.Width > 0 && control.Height > 0, $"{name}.{part} 크기 확보");
-                Check(form.ClientRectangle.Contains(control.Bounds), $"{name}.{part} 창 내부 표시");
-            }
-        }
+        var board = Board(form);
+        var scroll = BoardScroll(form);
+        Check(board.Width > 0 && board.Height > 0, "사용량 카드 크기 확보");
+        Check(form.ClientRectangle.Contains(scroll.Bounds), "사용량 카드가 창 내부에 표시");
+        Check(board.Services.Count > 0, "표시할 서비스 카드 존재");
+        Check(board.WindowCount == board.Services.Sum(service => service.Windows.Count), "모든 한도가 카드에 포함");
+        Check(Status(form).Top >= scroll.Bottom, "사용량 카드와 상태줄 겹침 없음");
     }
 
     private static void CheckBadgeTime()
@@ -301,18 +306,18 @@ internal static class Program
         var paceReset = now.AddDays(5).ToUnixTimeSeconds();
         var sample = new UsageForecast("Codex", "10080", "주간", 50, paceReset,
             DateTimeOffset.FromUnixTimeSeconds(paceReset), null, 0, 21, true);
-        var shown = Field<HashSet<string>>(form, "paceAlertsShown");
-        shown.Clear();
+        var settings = FormType.GetField("settings", Private)!.GetValue(form)!;
+        var paceAlerts = (IDictionary)settings.GetType().GetProperty("PaceAlerts")!.GetValue(settings)!;
+        paceAlerts.Clear();
         var first = alertMethod.Invoke(form, new object[] { new[] { sample } });
         Check(first is not null, "주간 페이스 경고 생성");
-        var key = (string)first!.GetType().GetField("Item1")!.GetValue(first)!;
-        var text = (string)first.GetType().GetField("Item2")!.GetValue(first)!;
+        var text = (string)first!.GetType().GetField("Item2")!.GetValue(first)!;
         Check(text.Contains("Codex 주간 페이스보다 21%p 빠릅니다", StringComparison.Ordinal),
             "주간 페이스 경고 문구");
-        shown.Add(key);
+        Check(paceAlerts.Contains("Codex:10080"), "페이스 경고 주기를 설정에 기록");
         Check(alertMethod.Invoke(form, new object[] { new[] { sample } }) is null,
             "같은 초기화 주기에는 페이스 경고를 반복하지 않음");
-        shown.Clear();
+        paceAlerts.Clear();
 
         store.DeleteAll();
         forecast.Text = string.Empty;
@@ -326,8 +331,8 @@ internal static class Program
         form.Hide();
         Fit(form);
         var hiddenHeight = form.ClientSize.Height;
-        Check(hiddenHeight >= visibleHeight, "숨긴 상태에서도 다섯 행 높이 유지");
-        Check(form.ClientRectangle.Contains(ResetLabel(form, "goMonthly").Bounds), "숨긴 상태에서 계산한 마지막 행이 창 안에 들어감");
+        Check(hiddenHeight >= visibleHeight, "숨긴 상태에서도 모든 한도 카드 높이 유지");
+        Check(form.ClientRectangle.Contains(BoardScroll(form).Bounds), "숨긴 상태에서 계산한 카드가 창 안에 들어감");
         form.Show();
         Fit(form);
         Check(form.ClientSize.Height == hiddenHeight, "숨김·표시 상태의 레이아웃 높이 동일");
@@ -351,49 +356,117 @@ internal static class Program
         internal static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
     }
 
-    private static void CheckGoHidden(Form form)
+    private static void CheckServiceVisibility(Form form)
     {
         var settings = FormType.GetField("settings", Private)!.GetValue(form)!;
-        var goSection = Field<Label>(form, "goSection");
+        var showCodex = settings.GetType().GetProperty("ShowCodex")!;
+        var showClaude = settings.GetType().GetProperty("ShowClaude")!;
+        var showGo = settings.GetType().GetProperty("ShowOpenCodeGo")!;
+
         SetState(form, 2, 0);
-        Check(!goSection.Visible && !Shown(form, "goRolling"), "키 미설정·인증 실패 시 Go 목록 숨김");
+        Check(Board(form).Services.Select(service => service.Name).SequenceEqual(new[] { "ChatGPT" }),
+            "Go 데이터가 없으면 ChatGPT 카드만 표시");
 
         SetState(form, 2, 3);
-        Check(goSection.Visible && Shown(form, "goRolling") && Shown(form, "goMonthly"), "인증된 키의 Go 목록 표시");
+        Check(Board(form).Services.Select(service => service.Name).SequenceEqual(new[] { "ChatGPT", "OpenCode Go" })
+            && Board(form).WindowCount == 5, "Codex·Go의 모든 한도를 카드에 표시");
 
-        settings.GetType().GetProperty("ShowOpenCodeGo")!.SetValue(settings, false);
-        Fit(form);
-        Check(!goSection.Visible && !Shown(form, "goMonthly"), "표시 서비스에서 Go를 끄면 목록 숨김");
-        settings.GetType().GetProperty("ShowOpenCodeGo")!.SetValue(settings, true);
+        showGo.SetValue(settings, false);
+        Render(form);
+        Check(Board(form).Services.All(service => service.Name != "OpenCode Go"), "표시 서비스에서 Go를 끄면 카드에서 제외");
+        showGo.SetValue(settings, true);
 
-        settings.GetType().GetProperty("ShowCodex")!.SetValue(settings, false);
+        showCodex.SetValue(settings, false);
         SetState(form, 2, 3);
-        Fit(form);
-        Check(!Field<Label>(form, "codexSection").Visible && goSection.Visible, "Codex만 끄면 Go 목록은 유지");
-        settings.GetType().GetProperty("ShowCodex")!.SetValue(settings, true);
-        Fit(form);
+        Render(form);
+        Check(Board(form).Services.All(service => service.Name != "ChatGPT")
+            && Board(form).Services.Any(service => service.Name == "OpenCode Go"), "Codex를 끄면 Go 카드만 표시");
+        showCodex.SetValue(settings, true);
+
+        SetClaudeWindows(form, 42, 17);
+        showClaude.SetValue(settings, true);
+        Render(form);
+        Check(Board(form).Services.Select(service => service.Name)
+                .SequenceEqual(new[] { "ChatGPT", "Claude", "OpenCode Go" }),
+            "Claude를 포함한 세 서비스 카드 표시");
+        Check(Board(form).WindowCount == 7, "세 서비스의 모든 한도를 한 화면 카드에 표시");
+        showClaude.SetValue(settings, false);
+        Render(form);
+        Check(Board(form).Services.All(service => service.Name != "Claude"), "Claude를 끄면 카드에서 제외");
+        showClaude.SetValue(settings, true);
+        FormType.GetField("claudeWindows", Private)!.SetValue(form, null);
+        Render(form);
 
         SetState(form, 2, 3);
         var rows = TaskbarRows(form);
         Check(rows.Count == 2 && Service(rows[0]) == "Codex" && Service(rows[1]) == "Go", "작업표시줄에 Codex·Go 두 줄");
-        settings.GetType().GetProperty("ShowOpenCodeGo")!.SetValue(settings, false);
+        showGo.SetValue(settings, false);
         Fit(form);
         rows = TaskbarRows(form);
         Check(rows.Count == 2 && Service(rows[0]) == "Codex" && Service(rows[1]) == string.Empty, "Go를 끄면 Codex를 두 줄로 표시");
         var split = (TaskbarBadge.Row)rows[1];
         Check(split.Cells[0] is null && split.Cells[1] is not null, "두 번째 줄에서도 주간 열 위치 유지");
-        settings.GetType().GetProperty("ShowOpenCodeGo")!.SetValue(settings, true);
-        settings.GetType().GetProperty("ShowCodex")!.SetValue(settings, false);
+        showGo.SetValue(settings, true);
+        showCodex.SetValue(settings, false);
         Fit(form);
         rows = TaskbarRows(form);
         Check(rows.Count == 2 && Service(rows[0]) == "Go" && Service(rows[1]) == string.Empty, "Codex를 끄면 Go를 두 줄로 표시");
-        settings.GetType().GetProperty("ShowCodex")!.SetValue(settings, true);
+        showCodex.SetValue(settings, true);
         Fit(form);
+    }
+
+    private static void Render(Form form)
+    {
+        FormType.GetMethod("RenderBoard", Private)!.Invoke(form, null);
+        Fit(form);
+    }
+
+    private static void SetClaudeWindows(Form form, int rollingUsed, int weeklyUsed)
+    {
+        var type = App.GetType("CodexUsageWidget.ClaudeUsageWindow")!;
+        var now = DateTimeOffset.UtcNow;
+        var listType = typeof(List<>).MakeGenericType(type);
+        var list = (IList)Activator.CreateInstance(listType)!;
+        var add = listType.GetMethod("Add")!;
+        add.Invoke(list, new[] { Activator.CreateInstance(type, new object[] { "rolling", "5시간 한도", rollingUsed, 300, now.AddHours(4).ToUnixTimeSeconds() }) });
+        add.Invoke(list, new[] { Activator.CreateInstance(type, new object[] { "weekly", "주간 한도", weeklyUsed, 10080, now.AddDays(5).ToUnixTimeSeconds() }) });
+        FormType.GetField("claudeWindows", Private)!.SetValue(form, list);
+        FormType.GetField("claudeStale", Private)!.SetValue(form, false);
     }
 
     private static List<object> TaskbarRows(Form form)
         => ((IEnumerable)FormType.GetMethod("TaskbarRows", Private)!.Invoke(form, null)!).Cast<object>().ToList();
     private static string Service(object row) => (string)row.GetType().GetProperty("Service")!.GetValue(row)!;
+
+    private static void CheckClaudeRows(Form form)
+    {
+        SetState(form, 2, 3);
+        var settings = FormType.GetField("settings", Private)!.GetValue(form)!;
+        var showClaude = settings.GetType().GetProperty("ShowClaude")!;
+        var showClaudeValue = (bool)showClaude.GetValue(settings)!;
+
+        SetClaudeWindows(form, 42, 17);
+        showClaude.SetValue(settings, true);
+        Render(form);
+
+        var claude = Board(form).Services.SingleOrDefault(service => service.Name == "Claude");
+        Check(claude is { Windows.Count: 2 }, "Claude 한도 카드 생성");
+        Check(claude!.Windows[0].Label == "5시간 한도" && claude.Windows[0].Remaining == 58,
+            "Claude 잔여량과 한도 이름 표시");
+        Check(claude.Windows[1].Label == "주간 한도" && claude.Windows[1].Remaining == 83, "Claude 주간 한도 표시");
+        Check(Board(form).WindowCount == 7, "메인창에 세 서비스의 모든 한도 표시");
+        Check(Status(form).Top >= BoardScroll(form).Bottom, "Claude 카드와 상태줄 겹침 없음");
+        SaveImage(form, "main-claude.png");
+
+        showClaude.SetValue(settings, false);
+        Render(form);
+        Check(Board(form).Services.All(service => service.Name != "Claude"), "Claude 표시를 끄면 카드에서 제외");
+
+        showClaude.SetValue(settings, showClaudeValue);
+        FormType.GetField("claudeWindows", Private)!.SetValue(form, null);
+        Render(form);
+        SetState(form, 2, 3);
+    }
 
     private static void CheckSparseTaskbarColumns(Form form)
     {
@@ -431,7 +504,7 @@ internal static class Program
         SetState(form, 2, 3);
         var capture = FormType.GetMethod("CaptureHistoryPoints", Private)
             ?? throw new InvalidOperationException("CaptureHistoryPoints not found");
-        var points = ((IEnumerable)capture.Invoke(form, new object[] { true, true })!).Cast<UsageHistoryPoint>().ToArray();
+        var points = ((IEnumerable)capture.Invoke(form, new object[] { true, true, false })!).Cast<UsageHistoryPoint>().ToArray();
         Check(points.Length == 5, "Codex·Go 성공 사용량을 히스토리 포인트로 변환");
         Check(points.All(point => point.Remaining is >= 0 and <= 100), "히스토리 잔여량 범위");
         FormType.GetMethod("RecordUsageHistory", Private)!.Invoke(form, new object[] { points });
@@ -503,6 +576,7 @@ internal static class Program
             var alwaysOnTop = true;
             var codexEnabled = true;
             var goEnabled = true;
+            var claudeEnabled = true;
             var cleared = false;
             using var picker = (Form)Activator.CreateInstance(type, new object[]
             {
@@ -512,7 +586,8 @@ internal static class Program
                 true, (Action<bool>)(value => goEnabled = value),
                 (Func<string, Task<string?>>)(_ => Task.FromResult<string?>(null)),
                 (Func<string?>)(() => { cleared = true; return null; }),
-                "키 없음 · OpenCode Go 숨김"
+                "키 없음 · OpenCode Go 숨김",
+                true, (Action<bool>)(value => claudeEnabled = value)
             })!;
             picker.Location = new Point(owner.Left, owner.Top);
             picker.Show(owner);
@@ -540,12 +615,13 @@ internal static class Program
                 var startup = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "윈도우 시작 시 자동 실행");
                 var topMost = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "항상 위");
                 var codex = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "Codex");
+                var claude = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "Claude");
                 var go = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "OpenCode Go");
                 var keyBox = layout.Controls.OfType<TextBox>().Single();
                 var keyButtons = layout.Controls.OfType<FlowLayoutPanel>().Single(panel => panel != layout);
                 Check(slider.Bottom + slider.Margin.Bottom <= topMost.Top && topMost.Bottom + topMost.Margin.Bottom <= startup.Top,
                     "슬라이더와 체크박스 겹침 없음");
-                foreach (var checkbox in new[] { startup, topMost, codex, go })
+                foreach (var checkbox in new[] { startup, topMost, codex, claude, go })
                 {
                     var preferred = checkbox.GetPreferredSize(Size.Empty);
                     Check(checkbox.Width >= preferred.Width && checkbox.Height >= preferred.Height, "체크박스 문구·높이 확보");
@@ -566,6 +642,9 @@ internal static class Program
                 Check(!goEnabled, "서비스 표시 체크 이벤트 유지");
                 go.Checked = true;
                 Check(goEnabled, "서비스 표시 다시 켜기");
+                claude.Checked = false;
+                Check(!claudeEnabled, "Claude 표시 체크 이벤트 유지");
+                claude.Checked = true;
                 codex.Checked = false;
                 Check(!codexEnabled, "Codex 표시 체크 이벤트 유지");
                 codex.Checked = true;
@@ -646,7 +725,7 @@ internal static class Program
         Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
         File.WriteAllText(settingsPath, "{\"Alerts\":null,\"AlertPolicies\":null,\"QuietHours\":null,\"TiboAlertKeys\":null}");
         var settings = FormType.GetMethod("LoadSettings", Private)!.Invoke(null, null)!;
-        foreach (var name in new[] { "Alerts", "AlertPolicies", "QuietHours", "TiboAlertKeys" })
+        foreach (var name in new[] { "Alerts", "AlertPolicies", "QuietHours", "TiboAlertKeys", "PaceAlerts" })
             Check(settings.GetType().GetProperty(name)!.GetValue(settings) is not null, $"{name} null 기본값 정규화");
     }
 
@@ -667,10 +746,11 @@ internal static class Program
             "{\"Opacity\":0.8,\"Alerts\":{\"300\":{\"ResetsAt\":1,\"Level\":2}}}", settingsType)!;
         Check((bool)settingsType.GetProperty("AlwaysOnTop")!.GetValue(oldSettings)!, "기존 설정에는 항상 위 기본값 유지");
         Check((bool)settingsType.GetProperty("ShowCodex")!.GetValue(oldSettings)!, "기존 설정에는 Codex 표시 기본값 유지");
+        Check((bool)settingsType.GetProperty("ShowClaude")!.GetValue(oldSettings)!, "기존 설정에는 Claude 표시 기본값 유지");
         Check((bool)settingsType.GetProperty("ShowOpenCodeGo")!.GetValue(oldSettings)!, "기존 설정에는 OpenCode Go 표시 기본값 유지");
         Check(settingsType.GetProperty("OpenCodeGoKey")!.GetValue(oldSettings) is null, "기존 설정에는 API 키 없음");
         Check(form.Region is { } region && !region.IsVisible(0, 0) && region.IsVisible(form.ClientSize.Width / 2, form.ClientSize.Height / 2), "메인 창 둥근 모서리와 클릭 영역");
-        Check(form.BackColor.GetBrightness() > 0.8 && NameLabel(form, "codexPrimary").ForeColor.GetBrightness() < 0.5, "밝은 배경과 짙은 글자 색상");
+        Check(form.BackColor.GetBrightness() > 0.8 && Board(form).Width > 0 && Status(form).ForeColor.GetBrightness() < 0.5, "밝은 배경과 짙은 글자 색상");
         var previous = form.TopMost;
         FormType.GetMethod("ShowOpacityPicker", Private)!.Invoke(form, null);
         using var picker = form.OwnedForms.Single();
@@ -694,25 +774,11 @@ internal static class Program
         picker.Close();
     }
 
-    private static object Row(Form form, string name) => FormType.GetField(name, Private)!.GetValue(form)!;
-    private static Label NameLabel(Form form, string row) => Part<Label>(Row(form, row), "Name");
-    private static Label ResetLabel(Form form, string row) => Part<Label>(Row(form, row), "Reset");
-    private static bool Shown(Form form, string row) => (bool)Row(form, row).GetType()
-        .GetProperty("Shown", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Row(form, row))!;
-    private static T Part<T>(object row, string name) => (T)row.GetType()
-        .GetProperty(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(row)!;
+    private static UsageBoard Board(Form form) => Field<UsageBoard>(form, "board");
+    private static Panel BoardScroll(Form form) => Field<Panel>(form, "boardScroll");
     private static Label Status(Form form) => Field<Label>(form, "status");
-    private static Label LastReset(Form form) => new[] { "goMonthly", "goWeekly", "goRolling", "codexSecondary", "codexPrimary" }
-        .Select(name => ResetLabel(form, name)).First(label => label.Visible);
     private static T Field<T>(Form form, string name) => (T)FormType.GetField(name, Private)!.GetValue(form)!;
     private static void Fit(Form form) => FormType.GetMethod("FitUsageLayout", Private)!.Invoke(form, null);
-
-    private static void CheckText(Form form, Label label)
-    {
-        var preferred = label.GetPreferredSize(Size.Empty);
-        Check(label.Width >= preferred.Width && label.Height >= preferred.Height, "초기화 문구 전체 크기 확보");
-        Check(form.ClientRectangle.Contains(label.Bounds), "초기화 문구 끝부분이 창 내부에 표시");
-    }
 
     private static void SaveImage(Form form, string name)
     {

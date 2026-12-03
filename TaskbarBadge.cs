@@ -22,6 +22,17 @@ internal sealed class TaskbarBadge : IDisposable
     private const int Columns = 3;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 10000 };
     private readonly System.Windows.Forms.Timer rainbowTimer = new() { Interval = 90 };
+    private readonly System.Windows.Forms.Timer rotationTimer = new() { Interval = 6000 };
+    private readonly ToolTip toolTip = new()
+    {
+        InitialDelay = 350,
+        ReshowDelay = 120,
+        AutoPopDelay = 20000,
+        ShowAlways = true,
+        UseFading = true,
+        UseAnimation = true
+    };
+    private int currentRow;
     private static readonly BlockingCollection<Action> StaWork = new();
     private static readonly CacheRequest LayoutCache = CreateLayoutCache();
     private bool? lightTheme;
@@ -51,6 +62,7 @@ internal sealed class TaskbarBadge : IDisposable
         _ = menu.Handle;
         this.openWidget = openWidget;
         timer.Tick += (_, _) => _ = RefreshAsync();
+        rotationTimer.Tick += (_, _) => Advance();
         rainbowTimer.Tick += (_, _) =>
         {
             if (button is { IsDisposed: false, Visible: true }) button.Invalidate();
@@ -104,6 +116,7 @@ internal sealed class TaskbarBadge : IDisposable
     internal void Start()
     {
         timer.Start();
+        rotationTimer.Start();
         _ = RefreshAsync();
     }
 
@@ -120,14 +133,43 @@ internal sealed class TaskbarBadge : IDisposable
     {
         stateVersion++;
         if (refreshing) pendingRefresh = true;
+        var currentService = Current?.Service;
         rows = value;
         empty = value.Count == 0;
+        currentRow = FindRow(currentService);
         text = BuildText(value);
         if (stale is { } isStale) this.stale = isStale;
         if (empty) button?.Hide();
         else ApplyText();
         // 열 너비와 높이를 즉시 다시 맞춘다.
         _ = RefreshAsync();
+    }
+
+    private Row? Current => rows.Count == 0 ? null : rows[Math.Clamp(currentRow, 0, rows.Count - 1)];
+
+    private int FindRow(string? service)
+    {
+        if (string.IsNullOrEmpty(service)) return 0;
+        for (var index = 0; index < rows.Count; index++)
+            if (rows[index].Service == service) return index;
+        return Math.Clamp(currentRow, 0, Math.Max(0, rows.Count - 1));
+    }
+
+    private int ServiceCount => rows.Count(row => !string.IsNullOrEmpty(row.Service));
+
+    /// <summary>다음 서비스로 넘어간다. 한 서비스가 두 줄로 나뉜 경우에는 머리 행만 센다.</summary>
+    private void Advance()
+    {
+        if (disposed || refreshing || ServiceCount <= 1) return;
+        for (var step = 1; step <= rows.Count; step++)
+        {
+            var next = (currentRow + step) % rows.Count;
+            if (string.IsNullOrEmpty(rows[next].Service)) continue;
+            currentRow = next;
+            ApplyText();
+            button?.Invalidate();
+            return;
+        }
     }
 
     internal void MarkStale()
@@ -145,21 +187,55 @@ internal sealed class TaskbarBadge : IDisposable
             return string.IsNullOrEmpty(row.Service) ? cells : row.Service + " " + cells;
         }));
 
+    private static string RowText(Row row, bool stale)
+    {
+        var cells = string.Join(" · ", row.Cells.Where(cell => cell is not null)
+            .Select(cell => $"{cell!.Label} {cell.Remaining}%{Decorate(stale)} {cell.Reset}"));
+        return string.IsNullOrEmpty(row.Service) ? cells : row.Service + " " + cells;
+    }
+
+    private static string Decorate(bool stale) => stale ? " !" : string.Empty;
+
     private void ApplyText()
     {
         if (button is not { IsDisposed: false }) return;
-        var displayText = mode == BadgeMode.Micro && rows.Count > 0
-            ? string.Join("\n", MicroLines(rows, stale).Select(line => line.Text))
-            : stale ? Decorate(text) : text;
+        var displayText = mode == BadgeMode.Micro && Current is { } microRow
+            ? MicroText(microRow, stale)
+            : Current is { } row ? RowText(row, stale) : text;
         button.Text = displayText;
         button.Rows = rows;
+        button.CurrentIndex = currentRow;
         button.Mode = mode;
         button.Stale = stale;
-        button.AccessibleName = (stale ? "갱신 실패 · 마지막 확인값. " : "") + $"Codex 잔여량 {displayText}. 클릭하면 위젯을 엽니다.";
+        var position = ServiceCount > 1 ? $" {ServicePosition()}/{ServiceCount}." : string.Empty;
+        button.AccessibleName = (stale ? "갱신 실패 · 마지막 확인값. " : "")
+            + $"Codex 잔여량 {displayText}.{position} 마우스를 올리면 전체 사용량, 클릭하면 위젯을 엽니다.";
         button.Invalidate();
+        if (button.IsHandleCreated) toolTip.SetToolTip(button, ToolTipText());
     }
 
-    private static string Decorate(string value) => value.Contains('%') ? value.Replace("%", "% !") : "사용량\n확인 실패";
+    private static string MicroText(Row row, bool stale)
+    {
+        var cell = row.Cells.Where(cell => cell is not null).OrderBy(cell => cell!.Remaining).FirstOrDefault();
+        return cell is null ? row.Service : $"{Tag(row.Service)}{cell.Remaining}%{(stale ? " !" : "")}";
+    }
+
+    /// <summary>현재 배지에 보이는 서비스가 전체 몇 번째인지 센다.</summary>
+    private int ServicePosition()
+    {
+        var position = 0;
+        for (var index = 0; index <= currentRow && index < rows.Count; index++)
+            if (!string.IsNullOrEmpty(rows[index].Service)) position++;
+        return Math.Max(1, position);
+    }
+
+    /// <summary>마우스를 올렸을 때 모든 서비스·한도의 정확한 값을 보여준다.</summary>
+    private string ToolTipText() => string.Join("\n", rows.Select(row =>
+    {
+        var cells = string.Join("\n", row.Cells.Where(cell => cell is not null)
+            .Select(cell => $"    {cell!.Label}  {cell.Remaining}% 남음  {cell.Reset}"));
+        return (string.IsNullOrEmpty(row.Service) ? "  " : row.Service + "\n") + cells;
+    }));
 
     private async Task RefreshAsync()
     {
@@ -204,7 +280,11 @@ internal sealed class TaskbarBadge : IDisposable
                 using var context = new DpiContext(layout.Taskbar);
                 button = new BadgeButton(layout.Taskbar, layout.Dpi, icon) { ContextMenuStrip = menu };
                 button.Click += (_, _) => openWidget();
+                // 상세 툴팁을 읽는 동안에는 다음 서비스로 넘어가지 않는다.
+                button.MouseEnter += (_, _) => rotationTimer.Stop();
+                button.MouseLeave += (_, _) => rotationTimer.Start();
                 _ = button.Handle;
+                toolTip.SetToolTip(button, ToolTipText());
             }
             var margin = layout.Dpi * 4 / 96;
             var available = Math.Max(layout.Dpi * 18 / 96, layout.Bounds.Height - 2 * margin);
@@ -216,7 +296,7 @@ internal sealed class TaskbarBadge : IDisposable
             {
                 mode = BadgeMode.Full;
                 var width = Math.Max(TextRenderer.MeasureText(graphics, "5시간 100%\n주간 100%", button.Font).Width,
-                    TextRenderer.MeasureText(graphics, Decorate(text), button.Font).Width) + layout.Dpi * 52 / 96;
+                    TextRenderer.MeasureText(graphics, text + (stale ? " !" : ""), button.Font).Width) + layout.Dpi * 52 / 96;
                 if (width + margin > free) { button.Visible = false; return; }
                 var height = Math.Min(available, Measure(graphics, text, button.Font).Height + 4);
                 size = new Size(width, height);
@@ -238,7 +318,7 @@ internal sealed class TaskbarBadge : IDisposable
                 }
                 if (chosen is not null)
                 {
-                    size = new Size(chosen.Width, Math.Min(available, chosen.Height));
+                    size = new Size(chosen.Width, Math.Min(available, chosen.Height + BarSpace(layout.Dpi)));
                 }
                 else
                 {
@@ -246,7 +326,7 @@ internal sealed class TaskbarBadge : IDisposable
                     var micro = MeasureMicro(graphics, button.Font, rows, layout.Dpi, stale);
                     if (micro.Lines.Count == 0 || micro.Width + margin > free) { button.Visible = false; return; }
                     mode = BadgeMode.Micro;
-                    size = new Size(micro.Width, Math.Min(available, micro.Height));
+                    size = new Size(micro.Width, Math.Min(available, micro.Height + BarSpace(layout.Dpi)));
                 }
             }
             var location = FindSpace(layout.Bounds, layout.Occupied, size, margin);
@@ -419,6 +499,9 @@ internal sealed class TaskbarBadge : IDisposable
     private static Size Measure(Graphics graphics, string value, Font font)
         => TextRenderer.MeasureText(graphics, value, font, new Size(10000, 10000), TextFormatFlags.NoPadding);
 
+    /// <summary>글자 아래 게이지바가 차지하는 높이.</summary>
+    private static int BarSpace(int dpi) => Math.Max(6, dpi * 8 / 96);
+
     private static string ValueText(int remaining, bool stale) => $"{remaining}%{(stale ? " !" : "")}";
 
     internal static LayoutProbe ReadLayout(string? monitor)
@@ -497,8 +580,11 @@ internal sealed class TaskbarBadge : IDisposable
         disposed = true;
         timer.Stop();
         timer.Dispose();
+        rotationTimer.Stop();
+        rotationTimer.Dispose();
         rainbowTimer.Stop();
         rainbowTimer.Dispose();
+        toolTip.Dispose();
         button?.Dispose();
     }
 
@@ -507,6 +593,7 @@ internal sealed class TaskbarBadge : IDisposable
         internal IntPtr Taskbar { get; }
         internal int Dpi { get; }
         internal IReadOnlyList<Row> Rows { get; set; } = Array.Empty<Row>();
+        internal int CurrentIndex { get; set; }
         internal BadgeMode Mode { get; set; } = BadgeMode.Full;
         internal bool Stale { get; set; }
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
@@ -571,34 +658,65 @@ internal sealed class TaskbarBadge : IDisposable
             e.Graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2);
 
             var table = MeasureTable(e.Graphics, Font, Rows, Stale, left, Dpi, Mode);
-            var top = Math.Max(0, (Height - Rows.Count * table.LineHeight) / 2);
+            var barSpace = BarSpace(Dpi);
+            var usable = Math.Max(1, Height - barSpace);
+            var top = Math.Max(0, (usable - table.LineHeight) / 2);
             var leftFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
             var rightFlags = TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
-            for (var index = 0; index < Rows.Count; index++)
+            var currentIndex = Math.Clamp(CurrentIndex, 0, Rows.Count - 1);
+            var row = Rows[currentIndex];
+            var y = top;
+            DrawService(e.Graphics, row.Service, left, y, table.ServiceWidth, table.LineHeight, leftFlags);
+            var x = left + table.ServiceWidth + table.Gap;
+            for (var block = 0; block < row.Cells.Count && block < table.BlockWidths.Length; block++)
             {
-                var row = Rows[index];
-                var y = top + index * table.LineHeight;
-                DrawService(e.Graphics, row.Service, left, y, table.ServiceWidth, table.LineHeight, leftFlags);
-                var x = left + table.ServiceWidth + table.Gap;
-                for (var block = 0; block < row.Cells.Count && block < table.BlockWidths.Length; block++)
+                if (table.BlockWidths[block] == 0) continue;
+                var cell = row.Cells[block];
+                if (cell is not null)
                 {
-                    if (table.BlockWidths[block] == 0) continue;
-                    var cell = row.Cells[block];
-                    if (cell is not null)
-                    {
-                        var valueX = table.ShowLabels ? x + table.LabelWidths[block] + table.HalfGap : x;
-                        if (table.ShowLabels)
-                            TextRenderer.DrawText(e.Graphics, cell.Label, Font, new Rectangle(x, y, table.LabelWidths[block], table.LineHeight), ForeColor, leftFlags);
-                        TextRenderer.DrawText(e.Graphics, ValueText(cell.Remaining, Stale), Font,
-                            new Rectangle(valueX, y, table.ValueWidths[block], table.LineHeight), ValueColor(cell.Remaining), rightFlags);
-                        if (table.ShowTimes)
-                            TextRenderer.DrawText(e.Graphics, cell.Reset, Font,
-                                new Rectangle(valueX + table.ValueWidths[block] + table.HalfGap, y, table.TimeWidths[block], table.LineHeight), ForeColor, leftFlags);
-                    }
-                    x += table.BlockWidths[block] + table.Gap;
+                    var valueX = table.ShowLabels ? x + table.LabelWidths[block] + table.HalfGap : x;
+                    if (table.ShowLabels)
+                        TextRenderer.DrawText(e.Graphics, cell.Label, Font, new Rectangle(x, y, table.LabelWidths[block], table.LineHeight), ForeColor, leftFlags);
+                    TextRenderer.DrawText(e.Graphics, ValueText(cell.Remaining, Stale), Font,
+                        new Rectangle(valueX, y, table.ValueWidths[block], table.LineHeight), ValueColor(cell.Remaining), rightFlags);
+                    if (table.ShowTimes)
+                        TextRenderer.DrawText(e.Graphics, cell.Reset, Font,
+                            new Rectangle(valueX + table.ValueWidths[block] + table.HalfGap, y, table.TimeWidths[block], table.LineHeight), ForeColor, leftFlags);
                 }
+                x += table.BlockWidths[block] + table.Gap;
             }
+            DrawGaugeBar(e.Graphics, row, left, Width - Dpi * 8 / 96, Height, barSpace);
         }
+
+        /// <summary>현재 서비스에서 가장 빠듯한 한도를 글자 아래 게이지바로 보여준다.</summary>
+        private void DrawGaugeBar(Graphics graphics, Row row, int left, int right, int height, int barSpace)
+        {
+            var cells = row.Cells.Where(cell => cell is not null).ToArray();
+            if (cells.Length == 0 || right <= left) return;
+            var primary = cells.MinBy(cell => cell!.Remaining)!;
+            var barHeight = Math.Max(2, Dpi * 3 / 96);
+            var y = Math.Max(0, height - barHeight - Math.Max(1, Dpi * 2 / 96));
+            var bounds = new RectangleF(left, y, right - left, barHeight);
+            using var track = GlassForm.RoundedRectangle(bounds, barHeight / 2f);
+            using (var trackBrush = new SolidBrush(Color.FromArgb(46, ForeColor)))
+                graphics.FillPath(trackBrush, track);
+            var filled = bounds.Width * Math.Clamp(primary.Remaining, 0, 100) / 100f;
+            if (filled < 1) return;
+            var fillBounds = new RectangleF(bounds.X, bounds.Y, Math.Max(barHeight, filled), bounds.Height);
+            using var fillPath = GlassForm.RoundedRectangle(fillBounds, barHeight / 2f);
+            var color = primary.Remaining < 30 ? ValueColor(primary.Remaining) : ServiceColor(row.Service);
+            using var brush = new SolidBrush(Stale ? Color.FromArgb(150, color) : color);
+            graphics.FillPath(brush, fillPath);
+        }
+
+        /// <summary>서비스마다 게이지바 색을 달리해 작업표시줄에서도 한눈에 구분한다.</summary>
+        private Color ServiceColor(string service) => service switch
+        {
+            "Codex" => Color.FromArgb(53, 102, 195),
+            "Claude" => Color.FromArgb(217, 119, 87),
+            "Go" => Color.FromArgb(18, 137, 105),
+            _ => ForeColor
+        };
 
         private Color ValueColor(int remaining) => remaining < 10 ? DangerColor : remaining < 30 ? WarningColor : ForeColor;
 

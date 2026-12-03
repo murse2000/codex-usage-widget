@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -74,20 +74,11 @@ internal sealed class UsageForm : GlassForm
     private static readonly Color TextColor = Color.FromArgb(31, 45, 67);
     private static readonly Color Accent = Color.FromArgb(18, 137, 105);
     private static readonly Color BrandColor = Color.FromArgb(53, 102, 195);
+    private static readonly Color ClaudeColor = Color.FromArgb(217, 119, 87);
     private const int SectionTop = 31;
-    private const int FirstRowGap = 19;
-    private const int RowPitch = 55;
-    private const int GroupGap = 12;
     private readonly IconButton refreshButton = new(IconButton.Icon.Refresh);
-    private readonly UsageRow codexPrimary = new();
-    private readonly UsageRow codexSecondary = new();
-    private readonly UsageRow goRolling = new();
-    private readonly UsageRow goWeekly = new();
-    private readonly UsageRow goMonthly = new();
-    private readonly Label codexSection = new() { Text = "CODEX" };
-    private readonly Label goSection = new() { Text = "OPENCODE GO" };
-    private readonly Panel codexRule = new();
-    private readonly Panel goRule = new();
+    private readonly UsageBoard board = new();
+    private readonly Panel boardScroll = new();
     private readonly Label status = new();
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 180_000 };
     private readonly System.Windows.Forms.Timer tiboTimer = new() { Interval = 120_000 };
@@ -97,11 +88,12 @@ internal sealed class UsageForm : GlassForm
     private readonly HttpClient tiboClient = new() { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 262144 };
     private readonly HttpClient goClient = new(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = OpenCodeGoUsage.MaximumResponseSize };
+    private readonly HttpClient claudeClient = new(new HttpClientHandler { AllowAutoRedirect = false })
+        { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = ClaudeUsage.MaximumResponseSize };
     private readonly ToolStripMenuItem tiboStatus = new("아직 확인하지 않음") { Enabled = false };
     private readonly ToolStripMenuItem tiboOriginal = new("최근 예고·관찰 X 원문") { Enabled = false };
     private readonly NotifyIcon tray = new() { Text = "Codex 사용량" };
     private readonly Label forecast = new();
-    private readonly HashSet<string> paceAlertsShown = new();
     private Icon? trayUsageIcon;
     private string? lastTrayIconKey;
     private readonly TaskbarBadge taskbarBadge;
@@ -115,10 +107,15 @@ internal sealed class UsageForm : GlassForm
     private int codexRequestId;
     private IReadOnlyList<GoUsageWindow>? goWindows;
     private UsageSnapshot? codexUsage;
+    private IReadOnlyList<ClaudeUsageWindow>? claudeWindows;
     private bool codexStale;
     private bool goStale;
     private bool goAuthFailed;
     private bool goRateLimited;
+    private bool claudeStale;
+    private bool claudeAuthFailed;
+    private bool claudeNotConfigured;
+    private bool claudeRateLimited;
     private bool historySaveFailed;
     private volatile bool closing;
     private bool resourcesDisposed;
@@ -192,13 +189,12 @@ internal sealed class UsageForm : GlassForm
         close.Click += (_, _) => Hide();
         header.Controls.Add(close);
 
-        AddSection(codexSection, codexRule, BrandColor);
-        AddRow(codexPrimary);
-        AddRow(codexSecondary);
-        AddSection(goSection, goRule, Accent);
-        AddRow(goRolling);
-        AddRow(goWeekly);
-        AddRow(goMonthly);
+        boardScroll.AutoScroll = true;
+        boardScroll.BackColor = Color.Transparent;
+        boardScroll.MouseDown += WidgetFormStyle.DragWindow;
+        board.MouseDown += WidgetFormStyle.DragWindow;
+        boardScroll.Controls.Add(board);
+        Controls.Add(boardScroll);
 
         forecast.AutoSize = false;
         forecast.AutoEllipsis = false;
@@ -215,41 +211,10 @@ internal sealed class UsageForm : GlassForm
         status.ForeColor = Muted;
         Controls.Add(status);
         foreach (var label in Controls.OfType<Label>()) label.BackColor = Color.Transparent;
-    }
-
-    private void AddSection(Label label, Panel rule, Color color)
-    {
-        label.Font = new Font("Segoe UI", 7.5f, FontStyle.Bold);
-        label.ForeColor = color;
-        label.AutoSize = true;
-        rule.Height = LogicalToDeviceUnits(1);
-        rule.BackColor = Color.FromArgb(206, 220, 238);
-        Controls.Add(label);
-        Controls.Add(rule);
-        label.Visible = false;
-        rule.Visible = false;
-    }
-
-    private void AddRow(UsageRow row)
-    {
-        row.Name.Font = new Font("Segoe UI", 8.5f);
-        row.Name.ForeColor = Muted;
-        row.Percent.TextAlign = ContentAlignment.MiddleRight;
-        row.Percent.Font = new Font("Segoe UI", 16, FontStyle.Bold);
-        row.Percent.ForeColor = TextColor;
-        row.ResetCaption.Text = "초기화";
-        row.ResetCaption.Font = new Font("Segoe UI", 8);
-        row.ResetCaption.ForeColor = Muted;
-        row.ResetCaption.AutoSize = true;
-        row.Reset.Font = new Font("Segoe UI", 7.5f);
-        row.Reset.ForeColor = TextColor;
-        row.Reset.AutoSize = true;
-        Controls.Add(row.Name);
-        Controls.Add(row.Percent);
-        Controls.Add(row.Bar);
-        Controls.Add(row.ResetCaption);
-        Controls.Add(row.Reset);
-        row.SetShown(false);
+        // 헤더뿐 아니라 본문 카드·상태줄을 잡아도 창을 옮길 수 있게 한다.
+        MouseDown += WidgetFormStyle.DragWindow;
+        foreach (var surface in new Control[] { board, boardScroll, forecast, status })
+            surface.MouseDown += WidgetFormStyle.DragWindow;
     }
 
     private static Icon LoadIcon()
@@ -325,7 +290,10 @@ internal sealed class UsageForm : GlassForm
             var goTask = settings.ShowOpenCodeGo && goApiKey is { } apiKey
                 ? FetchGoAsync(apiKey)
                 : Task.FromResult(FetchResult<IReadOnlyList<GoUsageWindow>>.Empty);
-            await Task.WhenAll(codexTask, goTask);
+            var claudeTask = settings.ShowClaude
+                ? Task.Run(FetchClaude)
+                : Task.FromResult(FetchResult<IReadOnlyList<ClaudeUsageWindow>>.Empty);
+            await Task.WhenAll(codexTask, goTask, claudeTask);
             if (IsDisposed || closing) return;
 
             var alerts = new List<string>();
@@ -333,10 +301,12 @@ internal sealed class UsageForm : GlassForm
             var codexSucceeded = settings.ShowCodex && codexTask.Result.Value is not null;
             var goSucceeded = settings.ShowOpenCodeGo && goGeneration == Interlocked.Read(ref goKeyGeneration)
                 && goTask.Result.Value is not null;
+            var claudeSucceeded = settings.ShowClaude && claudeTask.Result.Value is not null;
             if (settings.ShowCodex) ApplyCodex(codexTask.Result, alerts, alertChanges);
             if (settings.ShowOpenCodeGo && goGeneration == Interlocked.Read(ref goKeyGeneration))
                 ApplyGo(goTask.Result, alerts, alertChanges);
-            RecordUsageHistory(CaptureHistoryPoints(codexSucceeded, goSucceeded));
+            if (settings.ShowClaude) ApplyClaude(claudeTask.Result);
+            RecordUsageHistory(CaptureHistoryPoints(codexSucceeded, goSucceeded, claudeSucceeded));
             var forecasts = UpdateForecast();
             var paceAlert = FindPaceAlert(forecasts);
             if (paceAlert is { } pace) alerts.Add(pace.Text);
@@ -349,11 +319,10 @@ internal sealed class UsageForm : GlassForm
             var settingsSaved = AlertStateTransaction.Apply(settings.Alerts, alertChanges, SavePosition);
             if (ShouldShowUsageAlerts(settingsSaved, alerts.Count))
             {
-                if (paceAlert is { } paceToMark) paceAlertsShown.Add(paceToMark.Key);
                 tray.ShowBalloonTip(10000, "사용량 알림", string.Join("\n", alerts), ToolTipIcon.Warning);
             }
             UpdateTrayText();
-            taskbarBadge.Update(TaskbarRows(), codexStale || goStale);
+            taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
             if (!settingsSaved)
             {
                 status.Text = StatusText() + " · 설정 저장 실패";
@@ -410,6 +379,53 @@ internal sealed class UsageForm : GlassForm
         catch (Exception error) { return new(default, error); }
     }
 
+    /// <summary>Claude Code가 저장한 OAuth 토큰을 매번 다시 읽어 사용량을 조회한다.</summary>
+    private FetchResult<IReadOnlyList<ClaudeUsageWindow>> FetchClaude()
+    {
+        try
+        {
+            var credential = ClaudeCredentialStore.Read();
+            var windows = ClaudeUsage.ReadAsync(claudeClient, credential.Token).GetAwaiter().GetResult();
+            return new(windows, null);
+        }
+        catch (Exception error)
+        {
+            return new(default, error);
+        }
+    }
+
+    private void ApplyClaude(FetchResult<IReadOnlyList<ClaudeUsageWindow>> result)
+    {
+        if (result.Value is { } windows)
+        {
+            claudeWindows = windows;
+            claudeStale = claudeAuthFailed = claudeNotConfigured = claudeRateLimited = false;
+        }
+        else if (result.Error is ClaudeNotConfiguredException)
+        {
+            claudeWindows = null;
+            claudeNotConfigured = true;
+            claudeAuthFailed = claudeStale = claudeRateLimited = false;
+        }
+        else if (result.Error is ClaudeAuthException)
+        {
+            claudeWindows = null;
+            claudeAuthFailed = true;
+            claudeNotConfigured = claudeStale = claudeRateLimited = false;
+        }
+        else if (result.Error is ClaudeRateLimitException)
+        {
+            claudeStale = claudeRateLimited = true;
+            claudeAuthFailed = claudeNotConfigured = false;
+        }
+        else if (result.Error is not null)
+        {
+            claudeStale = true;
+            claudeAuthFailed = claudeNotConfigured = claudeRateLimited = false;
+        }
+        RenderBoard();
+    }
+
     private void ApplyCodex(FetchResult<UsageSnapshot> result, List<string> alerts, List<AlertStateChange> alertChanges)
     {
         if (result.Value is { } usage)
@@ -427,7 +443,7 @@ internal sealed class UsageForm : GlassForm
         {
             codexStale = true;
         }
-        RenderCodex();
+        RenderBoard();
     }
 
     private void ApplyGo(FetchResult<IReadOnlyList<GoUsageWindow>> result, List<string> alerts, List<AlertStateChange> alertChanges)
@@ -465,12 +481,12 @@ internal sealed class UsageForm : GlassForm
             goStale = true;
             goRateLimited = false;
         }
-        RenderGo();
+        RenderBoard();
     }
 
-    private IReadOnlyList<UsageHistoryPoint> CaptureHistoryPoints(bool codexSucceeded, bool goSucceeded)
+    private IReadOnlyList<UsageHistoryPoint> CaptureHistoryPoints(bool codexSucceeded, bool goSucceeded, bool claudeSucceeded)
     {
-        var points = new List<UsageHistoryPoint>(5);
+        var points = new List<UsageHistoryPoint>(8);
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (codexSucceeded && codexUsage is { } codex)
         {
@@ -483,6 +499,12 @@ internal sealed class UsageForm : GlassForm
         {
             foreach (var window in go)
                 points.Add(new UsageHistoryPoint(timestamp, "Go", window.Key, window.Label,
+                    100 - Math.Clamp(window.UsedPercent, 0, 100), window.ResetsAt));
+        }
+        if (claudeSucceeded && claudeWindows is { } claude)
+        {
+            foreach (var window in claude)
+                points.Add(new UsageHistoryPoint(timestamp, "Claude", window.Key, window.Label,
                     100 - Math.Clamp(window.UsedPercent, 0, 100), window.ResetsAt));
         }
         return points;
@@ -518,57 +540,56 @@ internal sealed class UsageForm : GlassForm
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
-    private void RenderCodex()
+    /// <summary>메인창 카드에 표시할 서비스·한도를 모두 모은다. 순환하지 않는다.</summary>
+    private IReadOnlyList<BoardService> BuildBoardServices()
     {
-        if (codexUsage is not { } usage) return;
-        SetRow(codexPrimary, WindowName(usage.Primary.DurationMinutes) + " 남음", usage.Primary, codexStale);
-        if (usage.Secondary is { } secondary)
-            SetRow(codexSecondary, WindowName(secondary.DurationMinutes) + " 남음", secondary, codexStale);
-    }
-
-    private void RenderGo()
-    {
-        if (goWindows is not { } windows) return;
-        foreach (var window in windows)
+        var services = new List<BoardService>(3);
+        if (settings.ShowCodex && codexUsage is { } usage)
         {
-            var row = window.Key switch
-            {
-                "rolling" => goRolling,
-                "weekly" => goWeekly,
-                "monthly" => goMonthly,
-                _ => null
-            };
-            if (row is not null) SetRow(row, window.Label + " 남음", window.UsedPercent, window.ResetsAt, window.WindowMinutes, goStale);
+            var windows = new[] { usage.Primary, usage.Secondary }.OfType<UsageWindow>()
+                .Select(window => new BoardWindow(WindowName(window.DurationMinutes),
+                    100 - Math.Clamp(window.UsedPercent, 0, 100), window.DurationMinutes, window.ResetsAt))
+                .ToArray();
+            services.Add(new BoardService("ChatGPT", "Codex", BrandColor, codexStale, windows));
         }
+        if (settings.ShowClaude && claudeWindows is { Count: > 0 } claude)
+        {
+            var windows = claude
+                .Select(window => new BoardWindow(window.Label, 100 - Math.Clamp(window.UsedPercent, 0, 100),
+                    window.WindowMinutes, window.ResetsAt))
+                .ToArray();
+            services.Add(new BoardService("Claude", "Claude Code", ClaudeColor, claudeStale, windows));
+        }
+        if (settings.ShowOpenCodeGo && goWindows is { Count: > 0 } go)
+        {
+            var windows = go
+                .Select(window => new BoardWindow(window.Label, 100 - Math.Clamp(window.UsedPercent, 0, 100),
+                    window.WindowMinutes, window.ResetsAt))
+                .ToArray();
+            services.Add(new BoardService("OpenCode Go", "Go", Accent, goStale, windows));
+        }
+        return services;
     }
 
-    private static void SetRow(UsageRow row, string name, UsageWindow window, bool stale)
-        => SetRow(row, name, window.UsedPercent, window.ResetsAt, window.DurationMinutes, stale);
-
-    private static void SetRow(UsageRow row, string name, int usedPercent, long resetsAt, int windowMinutes, bool stale)
+    private void RenderBoard()
     {
-        var remaining = 100 - Math.Clamp(usedPercent, 0, 100);
-        row.Name.Text = name;
-        row.Percent.Text = $"{remaining}%{(stale ? " !" : "")}";
-        row.Percent.ForeColor = RemainingColor(remaining);
-        row.Bar.Remaining = remaining;
-        row.Bar.Stale = stale;
-        row.Bar.Invalidate();
-        var resetAt = DateTimeOffset.FromUnixTimeSeconds(resetsAt);
-        var timeLeft = resetAt - DateTimeOffset.Now;
-        if (timeLeft < TimeSpan.Zero) timeLeft = TimeSpan.Zero;
-        row.Reset.Text = $"{resetAt.LocalDateTime:M/d HH:mm} ({RemainingText(windowMinutes, timeLeft)})";
+        board.SetServices(BuildBoardServices());
+        boardScroll.Invalidate();
     }
-
-    private static string RemainingText(int windowMinutes, TimeSpan timeLeft) => windowMinutes == 300
-        ? $"{(int)Math.Ceiling(timeLeft.TotalMinutes)}분 남음"
-        : $"{(int)timeLeft.TotalDays}일 {timeLeft.Hours}시간 남음";
 
     private string StatusText()
     {
-        if (!settings.ShowCodex && !settings.ShowOpenCodeGo) return "표시할 서비스가 없습니다 · 설정에서 선택";
+        if (!settings.ShowCodex && !settings.ShowClaude && !settings.ShowOpenCodeGo)
+            return "표시할 서비스가 없습니다 · 설정에서 선택";
         var text = "3분마다 갱신 · " + DateTime.Now.ToString("HH:mm");
         if (settings.ShowCodex && codexStale) text += " · Codex 실패";
+        if (settings.ShowClaude)
+        {
+            if (claudeNotConfigured) text += " · Claude 로그인 필요";
+            else if (claudeAuthFailed) text += " · Claude 로그인 만료";
+            else if (claudeRateLimited) text += " · Claude 요청 제한";
+            else if (claudeStale) text += " · Claude 조회 실패";
+        }
         if (settings.ShowOpenCodeGo && goAuthFailed) text += " · Go 키 인증 실패";
         else if (settings.ShowOpenCodeGo && goRateLimited) text += " · Go 요청 제한";
         else if (settings.ShowOpenCodeGo && goStale) text += " · Go 조회 실패";
@@ -581,6 +602,11 @@ internal sealed class UsageForm : GlassForm
         var parts = new List<string>();
         if (settings.ShowCodex && codexUsage is { } usage)
             parts.Add($"Codex {100 - Math.Clamp(usage.Primary.UsedPercent, 0, 100)}%");
+        if (settings.ShowClaude && claudeWindows is { Count: > 0 } claude)
+        {
+            var lowest = claude.OrderBy(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)).First();
+            parts.Add($"Claude {100 - Math.Clamp(lowest.UsedPercent, 0, 100)}%");
+        }
         if (settings.ShowOpenCodeGo && goWindows is { Count: > 0 } windows)
         {
             var lowest = windows.OrderBy(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)).First();
@@ -602,11 +628,15 @@ internal sealed class UsageForm : GlassForm
         }
         if (settings.ShowOpenCodeGo && goWindows is { Count: > 0 } windows)
             values.AddRange(windows.Select(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)));
+        if (settings.ShowClaude && claudeWindows is { Count: > 0 } claude)
+            values.AddRange(claude.Select(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)));
         return values.Count == 0 ? null : values.Min();
     }
 
     /// <summary>표시 중인 서비스가 실패했을 때만 아이콘을 회색으로 바꾼다.</summary>
-    private bool TrayStale() => (settings.ShowCodex && codexStale) || (settings.ShowOpenCodeGo && goStale);
+    private bool TrayStale() => (settings.ShowCodex && codexStale)
+        || (settings.ShowClaude && claudeStale)
+        || (settings.ShowOpenCodeGo && goStale);
 
     private void UpdateTrayIcon()
     {
@@ -629,7 +659,7 @@ internal sealed class UsageForm : GlassForm
     {
         UsageForecastSummary? summary = null;
         var forecasts = Array.Empty<UsageForecast>();
-        if (!settings.ShowCodex && !settings.ShowOpenCodeGo)
+        if (!settings.ShowCodex && !settings.ShowClaude && !settings.ShowOpenCodeGo)
         {
             forecast.Text = string.Empty;
             forecast.AccessibleDescription = string.Empty;
@@ -642,9 +672,10 @@ internal sealed class UsageForm : GlassForm
             forecasts = UsageForecastCalculator.Build(points, now)
                 .Where(forecast => forecast.Service switch
                 {
-                    // 조회가 실패한 서비스는 오래된 잔여량으로 페이스를 계산하지 않는다.
-                    "Codex" => settings.ShowCodex && !codexStale,
-                    "Go" => settings.ShowOpenCodeGo && !goStale,
+                    // 실제로 표시 중이고 조회가 성공한 서비스의 기록만 예측에 쓴다.
+                    "Codex" => settings.ShowCodex && !codexStale && codexUsage is not null,
+                    "Claude" => settings.ShowClaude && !claudeStale && claudeWindows is not null,
+                    "Go" => settings.ShowOpenCodeGo && !goStale && goWindows is not null,
                     _ => false
                 })
                 .ToArray();
@@ -662,14 +693,27 @@ internal sealed class UsageForm : GlassForm
     {
         var now = DateTimeOffset.Now;
         if (settings.QuietHours.IsQuiet(now)) return null;
+        // 오래된 주기의 기록은 저장된 설정이 무한히 커지지 않도록 정리한다.
+        var staleBefore = now.AddDays(-30).ToUnixTimeSeconds();
+        foreach (var old in settings.PaceAlerts.Where(entry => entry.Value < staleBefore).Select(entry => entry.Key).ToArray())
+            settings.PaceAlerts.Remove(old);
         foreach (var forecast in forecasts
             .Where(UsageForecastCalculator.IsPaceWarning)
             .OrderByDescending(forecast => forecast.PaceDeltaPercent))
         {
-            var policyKey = forecast.Service == "Codex" ? $"codex:{forecast.Key}" : $"go:{forecast.Key}";
+            var policyKey = forecast.Service switch
+            {
+                "Codex" => $"codex:{forecast.Key}",
+                "Claude" => $"claude:{forecast.Key}",
+                _ => $"go:{forecast.Key}"
+            };
             if (!settings.AlertPolicies.Get(policyKey).Enabled) continue;
             var key = $"pace:{forecast.Service}:{forecast.Key}:{forecast.ResetsAt}";
-            if (paceAlertsShown.Contains(key)) continue;
+            var storeKey = $"{forecast.Service}:{forecast.Key}";
+            // 같은 초기화 주기에는 앱을 다시 시작해도 다시 알리지 않는다.
+            if (forecast.ResetsAt > 0 && settings.PaceAlerts.TryGetValue(storeKey, out var alerted)
+                && alerted >= forecast.ResetsAt) continue;
+            if (forecast.ResetsAt > 0) settings.PaceAlerts[storeKey] = forecast.ResetsAt;
             var delta = (int)Math.Round(forecast.PaceDeltaPercent);
             return (key, $"{UsageForecastCalculator.DisplayName(forecast)} 페이스보다 {delta}%p 빠릅니다.");
         }
@@ -689,6 +733,19 @@ internal sealed class UsageForm : GlassForm
                 BadgeCell(usage.Primary),
                 usage.Secondary is { } secondary ? BadgeCell(secondary) : null,
                 null
+            }));
+        }
+        if (settings.ShowClaude && claudeWindows is { Count: > 0 } claude)
+        {
+            rows.Add(new TaskbarBadge.Row("Claude", new[]
+            {
+                ClaudeBadgeCell(claude, "rolling"),
+                ClaudeBadgeCell(claude, "weekly"),
+                claude.Where(window => window.Key is not "rolling" and not "weekly")
+                    .Select(window => (TaskbarBadge.Cell?)new TaskbarBadge.Cell(window.Label.Replace(" 한도", ""),
+                        100 - Math.Clamp(window.UsedPercent, 0, 100),
+                        BadgeResetText(window.WindowMinutes, ResetLeft(window.ResetsAt))))
+                    .FirstOrDefault()
             }));
         }
         if (settings.ShowOpenCodeGo && goWindows is { Count: > 0 } windows)
@@ -726,6 +783,13 @@ internal sealed class UsageForm : GlassForm
     private static TaskbarBadge.Cell? GoBadgeCell(IReadOnlyList<GoUsageWindow> windows, string key)
         => windows.Where(window => window.Key == key)
             .Select(window => (TaskbarBadge.Cell?)new TaskbarBadge.Cell(window.Label.Replace(" 한도", ""),
+                100 - Math.Clamp(window.UsedPercent, 0, 100),
+                BadgeResetText(window.WindowMinutes, ResetLeft(window.ResetsAt))))
+            .FirstOrDefault();
+
+    private static TaskbarBadge.Cell? ClaudeBadgeCell(IReadOnlyList<ClaudeUsageWindow> windows, string key)
+        => windows.Where(window => window.Key == key)
+            .Select(window => (TaskbarBadge.Cell?)new TaskbarBadge.Cell(window.Label.Replace(" 한도", "").Replace(" 주간", ""),
                 100 - Math.Clamp(window.UsedPercent, 0, 100),
                 BadgeResetText(window.WindowMinutes, ResetLeft(window.ResetsAt))))
             .FirstOrDefault();
@@ -859,36 +923,18 @@ internal sealed class UsageForm : GlassForm
 
     private void FitUsageLayout()
     {
-        ApplyVisibility();
-        var width = LogicalToDeviceUnits(252);
-        foreach (var row in AllRows().Where(row => row.Shown))
-            width = Math.Max(width, LogicalToDeviceUnits(58) + row.Reset.PreferredWidth + LogicalToDeviceUnits(15));
+        var width = LogicalToDeviceUnits(300);
+        var boardWidth = width - LogicalToDeviceUnits(16);
+        var content = board.ContentHeight;
+        var area = Screen.FromControl(this).WorkingArea;
+        var maxBoard = Math.Max(LogicalToDeviceUnits(140), area.Height - LogicalToDeviceUnits(150));
+        var boardHeight = Math.Min(content, maxBoard);
+        boardScroll.SetBounds(LogicalToDeviceUnits(8), LogicalToDeviceUnits(SectionTop),
+            boardWidth, boardHeight);
+        var scrollbar = content > boardHeight ? SystemInformation.VerticalScrollBarWidth : 0;
+        board.SetBounds(0, 0, Math.Max(LogicalToDeviceUnits(40), boardWidth - scrollbar), content);
 
-        var y = LogicalToDeviceUnits(SectionTop);
-        if (ShowCodexSection)
-        {
-            PlaceSection(codexSection, codexRule, y, width);
-            y += LogicalToDeviceUnits(FirstRowGap);
-            foreach (var row in CodexRows())
-            {
-                PlaceRow(row, y, width);
-                y += RowStep(row, y);
-            }
-            if (ShowGoSection) y += LogicalToDeviceUnits(GroupGap);
-        }
-        if (ShowGoSection)
-        {
-            PlaceSection(goSection, goRule, y, width);
-            y += LogicalToDeviceUnits(FirstRowGap);
-            foreach (var row in GoRows())
-            {
-                PlaceRow(row, y, width);
-                y += RowStep(row, y);
-            }
-        }
-
-        var bottom = AllRows().Where(row => row.Shown).Select(row => row.Reset.Bottom).DefaultIfEmpty(y).Max();
-        var summaryTop = Math.Max(Math.Max(y, bottom) + LogicalToDeviceUnits(8), LogicalToDeviceUnits(SectionTop + 6));
+        var summaryTop = boardScroll.Bottom + LogicalToDeviceUnits(6);
         var hasForecast = forecast.Text.Length > 0;
         forecast.Visible = hasForecast;
         var forecastWidth = Math.Max(LogicalToDeviceUnits(40), width - LogicalToDeviceUnits(30));
@@ -902,56 +948,6 @@ internal sealed class UsageForm : GlassForm
         status.Location = new Point(LogicalToDeviceUnits(15), statusTop);
         ClientSize = new Size(Math.Max(width, status.Right + LogicalToDeviceUnits(15)), status.Bottom + LogicalToDeviceUnits(9));
         KeepOnScreen(Screen.FromControl(this));
-    }
-
-    private int RowStep(UsageRow row, int top)
-        => Math.Max(LogicalToDeviceUnits(RowPitch), row.Reset.Bottom - top + LogicalToDeviceUnits(6));
-
-    private bool ShowCodexSection => settings.ShowCodex && codexUsage is not null;
-    private bool ShowGoSection => settings.ShowOpenCodeGo && goWindows is not null;
-
-    private void ApplyVisibility()
-    {
-        var codex = ShowCodexSection;
-        var go = ShowGoSection;
-        codexSection.Visible = codexRule.Visible = codex;
-        goSection.Visible = goRule.Visible = go;
-        codexPrimary.SetShown(codex);
-        codexSecondary.SetShown(codex && codexUsage?.Secondary is not null);
-        goRolling.SetShown(go && HasGo("rolling"));
-        goWeekly.SetShown(go && HasGo("weekly"));
-        goMonthly.SetShown(go && HasGo("monthly"));
-    }
-
-    private bool HasGo(string key) => goWindows?.Any(window => window.Key == key) == true;
-
-    private IEnumerable<UsageRow> AllRows()
-    {
-        yield return codexPrimary;
-        yield return codexSecondary;
-        yield return goRolling;
-        yield return goWeekly;
-        yield return goMonthly;
-    }
-
-    private IEnumerable<UsageRow> CodexRows() => new[] { codexPrimary, codexSecondary }.Where(row => row.Shown);
-
-    private IEnumerable<UsageRow> GoRows() => new[] { goRolling, goWeekly, goMonthly }.Where(row => row.Shown);
-
-    private void PlaceSection(Label label, Panel rule, int top, int width)
-    {
-        label.Location = new Point(LogicalToDeviceUnits(15), top);
-        var left = LogicalToDeviceUnits(15) + label.PreferredWidth + LogicalToDeviceUnits(8);
-        rule.SetBounds(left, top + LogicalToDeviceUnits(7), Math.Max(0, width - left - LogicalToDeviceUnits(15)), LogicalToDeviceUnits(1));
-    }
-
-    private void PlaceRow(UsageRow row, int top, int width)
-    {
-        row.Name.SetBounds(LogicalToDeviceUnits(15), top, LogicalToDeviceUnits(110), LogicalToDeviceUnits(19));
-        row.Percent.SetBounds(LogicalToDeviceUnits(126), top - LogicalToDeviceUnits(7), Math.Max(LogicalToDeviceUnits(40), width - LogicalToDeviceUnits(141)), LogicalToDeviceUnits(30));
-        row.Bar.SetBounds(LogicalToDeviceUnits(15), top + LogicalToDeviceUnits(23), Math.Max(LogicalToDeviceUnits(40), width - LogicalToDeviceUnits(30)), LogicalToDeviceUnits(5));
-        row.ResetCaption.Location = new Point(LogicalToDeviceUnits(15), top + LogicalToDeviceUnits(33));
-        row.Reset.Location = new Point(LogicalToDeviceUnits(58), top + LogicalToDeviceUnits(32));
     }
 
     private static string WindowName(int minutes) => minutes switch
@@ -1113,9 +1109,12 @@ internal sealed class UsageForm : GlassForm
         var services = new ToolStripMenuItem("표시 서비스");
         var codexItem = new ToolStripMenuItem("Codex") { CheckOnClick = true, Checked = settings.ShowCodex };
         codexItem.CheckedChanged += (_, _) => SetService(codex: codexItem.Checked);
+        var claudeItem = new ToolStripMenuItem("Claude") { CheckOnClick = true, Checked = settings.ShowClaude };
+        claudeItem.CheckedChanged += (_, _) => SetService(claude: claudeItem.Checked);
         var goItem = new ToolStripMenuItem("OpenCode Go") { CheckOnClick = true, Checked = settings.ShowOpenCodeGo };
         goItem.CheckedChanged += (_, _) => SetService(go: goItem.Checked);
         services.DropDownItems.Add(codexItem);
+        services.DropDownItems.Add(claudeItem);
         services.DropDownItems.Add(goItem);
         services.DropDownItems.Add(new ToolStripSeparator());
         services.DropDownItems.Add("OpenCode Go API 키…", null, (_, _) => { ShowWidget(); ShowOpacityPicker(); });
@@ -1157,6 +1156,7 @@ internal sealed class UsageForm : GlassForm
         {
             toggle.Text = Visible ? "위젯 숨기기" : "위젯 보이기";
             if (codexItem.Checked != settings.ShowCodex) codexItem.Checked = settings.ShowCodex;
+            if (claudeItem.Checked != settings.ShowClaude) claudeItem.Checked = settings.ShowClaude;
             if (goItem.Checked != settings.ShowOpenCodeGo) goItem.Checked = settings.ShowOpenCodeGo;
             while (monitors.DropDownItems.Count > 0) monitors.DropDownItems[0].Dispose();
             foreach (var screen in Screen.AllScreens)
@@ -1244,6 +1244,7 @@ internal sealed class UsageForm : GlassForm
             if (!File.Exists(SettingsPath)) return new();
             var settings = JsonSerializer.Deserialize<WidgetSettings>(File.ReadAllText(SettingsPath)) ?? new();
             settings.Alerts ??= new();
+            settings.PaceAlerts ??= new();
             settings.AlertPolicies ??= new();
             settings.AlertPolicies.Normalize();
             settings.QuietHours ??= new();
@@ -1286,9 +1287,11 @@ internal sealed class UsageForm : GlassForm
         public double Opacity { get; set; } = 1;
         public bool AlwaysOnTop { get; set; } = true;
         public bool ShowCodex { get; set; } = true;
+        public bool ShowClaude { get; set; } = true;
         public bool ShowOpenCodeGo { get; set; } = true;
         public string? OpenCodeGoKey { get; set; }
         public Dictionary<string, AlertState> Alerts { get; set; } = new();
+        public Dictionary<string, long> PaceAlerts { get; set; } = new();
         public AlertPolicySettings AlertPolicies { get; set; } = new();
         public AlertQuietHours QuietHours { get; set; } = new();
         public bool TiboAlertsEnabled { get; set; } = true;
@@ -1296,25 +1299,30 @@ internal sealed class UsageForm : GlassForm
         public string? DeclinedUpdateVersion { get; set; }
     }
 
-    private void SetService(bool? codex = null, bool? go = null)
+    private void SetService(bool? codex = null, bool? claude = null, bool? go = null)
     {
         var previousCodex = settings.ShowCodex;
+        var previousClaude = settings.ShowClaude;
         var previousGo = settings.ShowOpenCodeGo;
         if (codex is { } codexValue) settings.ShowCodex = codexValue;
+        if (claude is { } claudeValue) settings.ShowClaude = claudeValue;
         if (go is { } goValue) settings.ShowOpenCodeGo = goValue;
         if (!SavePosition())
         {
             settings.ShowCodex = previousCodex;
+            settings.ShowClaude = previousClaude;
             settings.ShowOpenCodeGo = previousGo;
             status.Text = "설정 저장 실패";
             return;
         }
         status.Text = StatusText();
+        RenderBoard();
         UpdateForecast();
         FitUsageLayout();
         UpdateTrayText();
-        taskbarBadge.Update(TaskbarRows(), codexStale || goStale);
-        if ((codex == true && codexUsage is null) || (go == true && goWindows is null)) _ = RefreshUsageAsync();
+        taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
+        if ((codex == true && codexUsage is null) || (claude == true && claudeWindows is null)
+            || (go == true && goWindows is null)) _ = RefreshUsageAsync();
     }
 
     private string GoKeyStatusText()
@@ -1367,15 +1375,15 @@ internal sealed class UsageForm : GlassForm
             goAuthFailed = previousAuth;
             goStale = previousStale;
             goRateLimited = previousRateLimit;
-            RenderGo();
+            RenderBoard();
             FitUsageLayout();
             return "설정 저장 실패";
         }
-        RenderGo();
+        RenderBoard();
         status.Text = StatusText();
         FitUsageLayout();
         UpdateTrayText();
-        taskbarBadge.Update(TaskbarRows(), codexStale || goStale);
+        taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
         return null;
     }
 
@@ -1408,7 +1416,7 @@ internal sealed class UsageForm : GlassForm
         status.Text = StatusText();
         FitUsageLayout();
         UpdateTrayText();
-        taskbarBadge.Update(TaskbarRows(), codexStale || goStale);
+        taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
         return null;
     }
 
@@ -1484,7 +1492,8 @@ internal sealed class UsageForm : GlassForm
             },
             settings.ShowCodex, value => SetService(codex: value),
             settings.ShowOpenCodeGo, value => SetService(go: value),
-            SaveGoKeyAsync, ClearGoKey, GoKeyStatusText());
+            SaveGoKeyAsync, ClearGoKey, GoKeyStatusText(),
+            settings.ShowClaude, value => SetService(claude: value));
         var area = Screen.FromControl(this).WorkingArea;
         var x = Math.Min(Right - picker.Width, area.Right - picker.Width - 8);
         var y = Bottom + 6;
@@ -1523,59 +1532,6 @@ internal sealed class UsageForm : GlassForm
     private sealed record UsageWindow(int UsedPercent, int DurationMinutes, long ResetsAt);
     private sealed record UsageSnapshot(UsageWindow Primary, UsageWindow? Secondary);
 
-    private sealed class UsageRow
-    {
-        private bool shown;
-
-        internal Label Name { get; } = new();
-        internal Label Percent { get; } = new();
-        internal RemainingBar Bar { get; } = new();
-        internal Label ResetCaption { get; } = new();
-        internal Label Reset { get; } = new();
-
-        /// <summary>
-        /// 목록에 포함되는지 여부. Control.Visible은 부모 창이 숨겨지면 false가 되므로
-        /// 레이아웃 계산에는 이 값을 따로 보관한다.
-        /// </summary>
-        internal bool Shown => shown;
-
-        internal void SetShown(bool value)
-        {
-            shown = value;
-            Name.Visible = Percent.Visible = Bar.Visible = ResetCaption.Visible = Reset.Visible = value;
-        }
-    }
-
-    private sealed class RemainingBar : Control
-    {
-        public int Remaining { get; set; } = 100;
-        public bool Stale { get; set; }
-
-        public RemainingBar()
-        {
-            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-            DoubleBuffered = true;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using var track = GlassForm.RoundedRectangle(ClientRectangle, ClientSize.Height / 2f);
-            using var trackBrush = new SolidBrush(Color.FromArgb(34, 98, 132, 177));
-            e.Graphics.FillPath(trackBrush, track);
-            var width = (int)(ClientSize.Width * Math.Clamp(Remaining, 0, 100) / 100d);
-            if (width > 0)
-            {
-                var color = RemainingColor(Remaining);
-                using var brush = new SolidBrush(Stale ? Color.FromArgb(140, color) : color);
-                using var fill = GlassForm.RoundedRectangle(new RectangleF(0, 0, width, ClientSize.Height), ClientSize.Height / 2f);
-                e.Graphics.FillPath(brush, fill);
-            }
-        }
-    }
-
     private sealed class OpacityPicker : GlassForm
     {
         private readonly TrackBar slider = new();
@@ -1589,7 +1545,8 @@ internal sealed class UsageForm : GlassForm
 
         public OpacityPicker(double current, Action<double> onChange, bool startupEnabled, Action<bool> onStartupChange,
             bool alwaysOnTop, Action<bool> onTopMostChange, bool codexEnabled, Action<bool> onCodexChange,
-            bool goEnabled, Action<bool> onGoChange, Func<string, Task<string?>> onSaveKey, Func<string?> onClearKey, string keyStatusText)
+            bool goEnabled, Action<bool> onGoChange, Func<string, Task<string?>> onSaveKey, Func<string?> onClearKey, string keyStatusText,
+            bool claudeEnabled = false, Action<bool>? onClaudeChange = null)
         {
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96, 96);
@@ -1699,6 +1656,11 @@ internal sealed class UsageForm : GlassForm
             codexCheck.CheckedChanged += (_, _) => onCodexChange(codexCheck.Checked);
             layout.Controls.Add(codexCheck);
 
+            var claudeCheck = new CheckBox { Text = "Claude" };
+            StyleCheck(claudeCheck, claudeEnabled);
+            if (onClaudeChange is not null) claudeCheck.CheckedChanged += (_, _) => onClaudeChange(claudeCheck.Checked);
+            layout.Controls.Add(claudeCheck);
+
             goCheck.Text = "OpenCode Go";
             StyleCheck(goCheck, goEnabled);
             goCheck.Margin = new Padding(0, 0, 0, 12);
@@ -1795,6 +1757,7 @@ internal sealed class UsageForm : GlassForm
             tiboTimer.Dispose();
             tiboClient.Dispose();
             goClient.Dispose();
+            claudeClient.Dispose();
             StopCodex();
             updateTimer.Stop();
             updateTimer.Dispose();
