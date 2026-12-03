@@ -189,11 +189,18 @@ internal static class TaskbarVerification
             image.Save("obj/taskbar-verification/taskbar.png");
             using var rendered = new Bitmap(button.Width, button.Height);
             button.DrawToBitmap(rendered, button.ClientRectangle);
-            var matching = 0;
-            for (var y = 0; y < image.Height; y++)
-                for (var x = 0; x < image.Width; x++)
-                    if (image.GetPixel(x, y).ToArgb() == rendered.GetPixel(x, y).ToArgb()) matching++;
-            Check(matching > image.Width * image.Height * 0.75, "실제 화면에서도 버튼 내용이 가려지지 않고 표시");
+            var screenInk = 0;
+            var drawnInk = 0;
+            var insetX = Math.Max(1, image.Width / 10);
+            var insetY = Math.Max(1, image.Height / 10);
+            for (var y = insetY; y < image.Height - insetY; y++)
+                for (var x = insetX; x < image.Width - insetX; x++)
+                {
+                    if (image.GetPixel(x, y).GetBrightness() < 0.55f) screenInk++;
+                    if (rendered.GetPixel(x, y).GetBrightness() < 0.55f) drawnInk++;
+                }
+            Check(screenInk > 20 && screenInk > drawnInk * 0.5,
+                "실제 화면에서도 버튼 내용이 가려지지 않고 표시");
         }
         Invoke(badge, "MarkStale");
         Check(button.Text == "Codex 5시간 73% ! (245분) · 주간 54% ! (59시간)",

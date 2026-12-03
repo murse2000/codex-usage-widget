@@ -341,15 +341,19 @@ internal sealed class TaskbarBadge : IDisposable
             }
             var location = FindSpace(layout.Bounds, layout.Occupied, size, margin);
             if (location is null) { button.Visible = false; return; }
-            button.SlotWidth = size.Width;
+            var slotWidth = size.Width;
+            button.SlotWidth = slotWidth;
             if (mode != BadgeMode.Micro)
-                size.Width = WidthForCurrent(graphics, button.Font, layout.Dpi, size.Width);
+                size.Width = WidthForCurrent(graphics, button.Font, layout.Dpi, slotWidth);
+            var strip = CaptureTaskbarStrip(location.Value, slotWidth, layout.Bounds.Top);
+            button.BackgroundStrip?.Dispose();
+            button.BackgroundStrip = strip;
+            var sampled = strip is null ? null : AverageColor(strip);
             button.SetBounds(location.Value.X - layout.Bounds.X, location.Value.Y - layout.Bounds.Y, size.Width, size.Height);
             using var outline = GlassForm.RoundedRectangle(button.ClientRectangle, layout.Dpi * 8f / 96);
             var previous = button.Region;
             button.Region = new Region(outline);
             previous?.Dispose();
-            var sampled = SampleTaskbarColor(location.Value, size);
             var light = sampled is { } sample ? sample.GetBrightness() > 0.55f : IsLightTheme();
             var background = sampled ?? (light ? Color.FromArgb(236, 242, 250) : Color.FromArgb(39, 43, 51));
             button.BackColor = background;
@@ -387,22 +391,34 @@ internal sealed class TaskbarBadge : IDisposable
         if (button is { IsDisposed: false }) button.Invalidate();
     }
 
-    /// <summary>배지가 놓일 자리의 실제 작업표시줄 색을 읽어 배경이 튀지 않게 한다.</summary>
-    private static Color? SampleTaskbarColor(Point location, Size size)
+    /// <summary>배지가 놓일 자리의 작업표시줄 배경을 배지 위쪽 행에서 읽어 온다.</summary>
+    private static Bitmap? CaptureTaskbarStrip(Point location, int width, int taskbarTop)
     {
         try
         {
-            using var bitmap = new Bitmap(1, 1);
+            var bitmap = new Bitmap(Math.Max(1, width), 1);
             using var graphics = Graphics.FromImage(bitmap);
-            var x = location.X + Math.Max(1, size.Width - 10);
-            var y = location.Y + Math.Max(1, size.Height / 2);
-            graphics.CopyFromScreen(x, y, 0, 0, new Size(1, 1));
-            return bitmap.GetPixel(0, 0);
+            graphics.CopyFromScreen(location.X, taskbarTop + 2, 0, 0, bitmap.Size);
+            return bitmap;
         }
         catch (Exception error) when (error is ExternalException or ArgumentException or InvalidOperationException or Win32Exception)
         {
             return null;
         }
+    }
+
+    private static Color? AverageColor(Bitmap strip)
+    {
+        long red = 0, green = 0, blue = 0;
+        for (var x = 0; x < strip.Width; x++)
+        {
+            var pixel = strip.GetPixel(x, 0);
+            red += pixel.R;
+            green += pixel.G;
+            blue += pixel.B;
+        }
+        if (strip.Width == 0) return null;
+        return Color.FromArgb((int)(red / strip.Width), (int)(green / strip.Width), (int)(blue / strip.Width));
     }
 
     private static Color Blend(Color from, Color to, float amount)
@@ -645,6 +661,7 @@ internal sealed class TaskbarBadge : IDisposable
         internal IReadOnlyList<Row> Rows { get; set; } = Array.Empty<Row>();
         internal int CurrentIndex { get; set; }
         internal int SlotWidth { get; set; }
+        internal Bitmap? BackgroundStrip { get; set; }
         internal BadgeMode Mode { get; set; } = BadgeMode.Full;
         internal bool Stale { get; set; }
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
@@ -688,7 +705,23 @@ internal sealed class TaskbarBadge : IDisposable
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(ClientRectangle.Contains(PointToClient(MousePosition)) ? FlatAppearance.MouseOverBackColor : BackColor);
+            var hovered = ClientRectangle.Contains(PointToClient(MousePosition));
+            if (BackgroundStrip is { } strip)
+            {
+                e.Graphics.DrawImage(strip, new Rectangle(0, 0, Width, Height));
+                if (hovered)
+                {
+                    var tint = ForeColor.GetBrightness() < 0.5f
+                        ? Color.FromArgb(18, 255, 255, 255)
+                        : Color.FromArgb(22, 0, 0, 0);
+                    using var overlay = new SolidBrush(tint);
+                    e.Graphics.FillRectangle(overlay, ClientRectangle);
+                }
+            }
+            else
+            {
+                e.Graphics.Clear(hovered ? FlatAppearance.MouseOverBackColor : BackColor);
+            }
             var left = Dpi * 40 / 96;
             if (Rows.Count == 0)
             {
@@ -847,7 +880,7 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void Dispose(bool disposing)
         {
             base.Dispose(disposing);
-            if (disposing) { textFont.Dispose(); iconImage.Dispose(); }
+            if (disposing) { textFont.Dispose(); iconImage.Dispose(); BackgroundStrip?.Dispose(); }
         }
     }
 
