@@ -265,8 +265,8 @@ internal static class TaskbarVerification
         var mode = Enum.Parse(Badge.GetNestedType("BadgeMode", Flags)!, "Full");
         var table = Badge.GetMethod("MeasureTable", Flags)!.Invoke(null, new object[] { measure, font, rows, false, dpi * 40 / 96, dpi, mode })!;
         var width = (int)table.GetType().GetProperty("Width", Flags)!.GetValue(table)!;
-        var lineHeight = (int)table.GetType().GetProperty("LineHeight", Flags)!.GetValue(table)!;
-        var height = lineHeight + Math.Max(6, dpi * 8 / 96);
+        var height = (int)table.GetType().GetProperty("Height", Flags)!.GetValue(table)!;
+        var pillHeight = (int)table.GetType().GetProperty("PillHeight", Flags)!.GetValue(table)!;
         using var button = (Button)Activator.CreateInstance(buttonType, Flags, null, new object[] { taskbar, dpi, icon }, null)!;
         button.GetType().GetProperty("Rows", Flags)!.SetValue(button, rows);
         button.GetType().GetProperty("Mode", Flags)!.SetValue(button, mode);
@@ -278,19 +278,25 @@ internal static class TaskbarVerification
         button.Visible = false;
         using var image = new Bitmap(width, height);
         button.DrawToBitmap(image, button.ClientRectangle);
-        var top = Math.Max(0, (height - Math.Max(6, dpi * 8 / 96) - lineHeight) / 2);
+        var top = Math.Max(0, (height - pillHeight) / 2);
         var left = dpi * 40 / 96;
-        var values = RedPixels(image, top, top + lineHeight, left);
-        Check(values.Count >= 2, "null 열이 있는 행에서도 값 셀이 실제로 렌더링됨");
-        Check(values.Max() > values.Min() + 50, "5시간과 월간 값이 서로 다른 실제 X 좌표에 렌더링");
-        var bar = RedPixels(image, top + lineHeight, height, left);
-        Check(bar.Count > 0 && bar.Max() > left + 10, "글자 아래에 잔여량 게이지바 렌더링");
-        var barHeight = Math.Max(2, dpi * 3 / 96);
-        var barY = Math.Max(0, height - barHeight - Math.Max(1, dpi * 2 / 96));
-        var barRow = RedPixels(image, barY + barHeight / 2, barY + barHeight / 2 + 1, left);
-        var segments = barRow.Count == 0 ? 0
-            : 1 + barRow.Zip(barRow.Skip(1), (first, second) => second - first).Count(gap => gap > 6);
-        Check(segments >= 2, "서비스의 한도마다 각각 게이지바 렌더링");
+        var stripHeight = Math.Max(3, dpi * 4 / 96);
+        var stripY = top + pillHeight - stripHeight - Math.Max(1, dpi * 2 / 96);
+        var rowPixels = RedPixels(image, stripY + stripHeight / 2, stripY + stripHeight / 2 + 1, left);
+        var segments = rowPixels.Count == 0 ? 0
+            : 1 + rowPixels.Zip(rowPixels.Skip(1), (first, second) => second - first).Count(gap => gap > 6);
+        Check(segments >= 2, "한도마다 알약형 게이지 렌더링");
+        var white = WhitePixels(image, top, top + pillHeight, left);
+        Check(white.Count > 0, "게이지 안에 한도 이름·잔여 비율·남은 시간 텍스트 렌더링");
+    }
+
+    private static List<int> WhitePixels(Bitmap image, int top, int bottom, int left)
+    {
+        var result = new List<int>();
+        for (var y = top; y < bottom; y++)
+            for (var x = left; x < image.Width; x++)
+                if (image.GetPixel(x, y).ToArgb() == Color.White.ToArgb()) result.Add(x);
+        return result;
     }
 
     private static List<int> RedPixels(Bitmap image, int top, int bottom, int left)

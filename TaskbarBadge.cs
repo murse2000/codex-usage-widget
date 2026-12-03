@@ -323,7 +323,7 @@ internal sealed class TaskbarBadge : IDisposable
                 }
                 if (chosen is not null)
                 {
-                    size = new Size(chosen.Width, Math.Min(available, chosen.Height + BarSpace(layout.Dpi)));
+                    size = new Size(chosen.Width, Math.Min(available, chosen.Height));
                 }
                 else
                 {
@@ -331,7 +331,7 @@ internal sealed class TaskbarBadge : IDisposable
                     var micro = MeasureMicro(graphics, button.Font, rows, layout.Dpi, stale);
                     if (micro.Lines.Count == 0 || micro.Width + margin > free) { button.Visible = false; return; }
                     mode = BadgeMode.Micro;
-                    size = new Size(micro.Width, Math.Min(available, micro.Height + BarSpace(layout.Dpi)));
+                    size = new Size(micro.Width, Math.Min(available, micro.Height));
                 }
             }
             var location = FindSpace(layout.Bounds, layout.Occupied, size, margin);
@@ -392,7 +392,8 @@ internal sealed class TaskbarBadge : IDisposable
     internal sealed record LayoutProbe(Layout? Layout, bool Transient);
 
     private sealed record TableLayout(int Width, int Height, int LineHeight, int ServiceWidth, int Gap, int HalfGap,
-        int[] LabelWidths, int[] ValueWidths, int[] TimeWidths, int[] BlockWidths, bool ShowLabels, bool ShowTimes);
+        int[] LabelWidths, int[] ValueWidths, int[] TimeWidths, int[] BlockWidths, bool ShowLabels, bool ShowTimes,
+        int PillHeight, int PillPad);
 
     /// <summary>
     /// 서비스 이름, 구간 이름, 남은 비율, 초기화까지 남은 시간을 열로 맞춰 그리기 위한 크기를 계산한다.
@@ -430,18 +431,21 @@ internal sealed class TaskbarBadge : IDisposable
         }
         var blocks = 0;
         var hasBlock = false;
+        var pillPad = Math.Max(6, (int)Math.Round(7 * scale));
         for (var index = 0; index < columns; index++)
         {
             blockWidths[index] = (showLabels ? labelWidths[index] + halfGap : 0) + valueWidths[index]
-                + (showTimes ? halfGap + timeWidths[index] : 0);
+                + (showTimes ? halfGap + timeWidths[index] : 0) + pillPad * 2;
             if (blockWidths[index] == 0) continue;
             blocks += (hasBlock ? gap : 0) + blockWidths[index];
             hasBlock = true;
         }
         var width = left + serviceWidth + gap + blocks + (int)Math.Round(8 * scale);
         var lineHeight = Math.Max(1, Measure(graphics, "Ag", font).Height);
-        var height = rows.Count * lineHeight + (int)Math.Round(4 * scale);
-        return new(width, height, lineHeight, serviceWidth, gap, halfGap, labelWidths, valueWidths, timeWidths, blockWidths, showLabels, showTimes);
+        var pillHeight = Math.Max(lineHeight + (int)Math.Round(8 * scale), (int)Math.Round(22 * scale));
+        var height = pillHeight + (int)Math.Round(4 * scale);
+        return new(width, height, lineHeight, serviceWidth, gap, halfGap, labelWidths, valueWidths, timeWidths, blockWidths, showLabels, showTimes,
+            pillHeight, pillPad);
     }
 
     /// <summary>현재 서비스의 한도 수에 맞춘 배지 너비. 예약된 최대 너비는 넘지 않는다.</summary>
@@ -516,9 +520,6 @@ internal sealed class TaskbarBadge : IDisposable
 
     private static Size Measure(Graphics graphics, string value, Font font)
         => TextRenderer.MeasureText(graphics, value, font, new Size(10000, 10000), TextFormatFlags.NoPadding);
-
-    /// <summary>글자 아래 게이지바가 차지하는 높이.</summary>
-    private static int BarSpace(int dpi) => Math.Max(6, dpi * 8 / 96);
 
     private static string ValueText(int remaining, bool stale) => $"{remaining}%{(stale ? " !" : "")}";
 
@@ -676,18 +677,15 @@ internal sealed class TaskbarBadge : IDisposable
             }
             e.Graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2);
 
-            var table = MeasureTable(e.Graphics, Font, Rows, Stale, left, Dpi, Mode);
-            var barSpace = BarSpace(Dpi);
-            var usable = Math.Max(1, Height - barSpace);
-            var top = Math.Max(0, (usable - table.LineHeight) / 2);
             var leftFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
-            var rightFlags = TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
             var currentIndex = Math.Clamp(CurrentIndex, 0, Rows.Count - 1);
             var row = Rows[currentIndex];
-            var y = top;
-            var barHeight = Math.Max(2, Dpi * 3 / 96);
-            var barY = Math.Max(0, Height - barHeight - Math.Max(1, Dpi * 2 / 96));
-            DrawService(e.Graphics, row.Service, left, y, table.ServiceWidth, table.LineHeight, leftFlags);
+            var table = MeasureTable(e.Graphics, Font, new[] { row }, Stale, left, Dpi, Mode);
+            var pillTop = Math.Max(0, (Height - table.PillHeight) / 2);
+            var serviceY = pillTop + Math.Max(0, (table.PillHeight - table.LineHeight) / 2);
+            var pillFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+                | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+            DrawService(e.Graphics, row.Service, left, serviceY, table.ServiceWidth, table.LineHeight, leftFlags);
             var x = left + table.ServiceWidth + table.Gap;
             for (var block = 0; block < row.Cells.Count && block < table.BlockWidths.Length; block++)
             {
@@ -695,36 +693,57 @@ internal sealed class TaskbarBadge : IDisposable
                 var cell = row.Cells[block];
                 if (cell is not null)
                 {
-                    var valueX = table.ShowLabels ? x + table.LabelWidths[block] + table.HalfGap : x;
-                    if (table.ShowLabels)
-                        TextRenderer.DrawText(e.Graphics, cell.Label, Font, new Rectangle(x, y, table.LabelWidths[block], table.LineHeight), ForeColor, leftFlags);
-                    TextRenderer.DrawText(e.Graphics, ValueText(cell.Remaining, Stale), Font,
-                        new Rectangle(valueX, y, table.ValueWidths[block], table.LineHeight), ValueColor(cell.Remaining), rightFlags);
-                    if (table.ShowTimes)
-                        TextRenderer.DrawText(e.Graphics, cell.Reset, Font,
-                            new Rectangle(valueX + table.ValueWidths[block] + table.HalfGap, y, table.TimeWidths[block], table.LineHeight), ForeColor, leftFlags);
-                    // 한도마다 자기 글자 아래에 게이지를 따로 그려 5시간·주간을 한눈에 비교한다.
-                    DrawLimitBar(e.Graphics, x, table.BlockWidths[block], barY, barHeight, cell.Remaining, row.Service);
+                    var pill = new RectangleF(x, pillTop, table.BlockWidths[block], table.PillHeight);
+                    DrawPillGauge(e.Graphics, pill, cell.Remaining, row.Service);
+                    var textHeight = Math.Max(1, table.PillHeight - Math.Max(6, Dpi * 8 / 96));
+                    DrawPillText(e.Graphics, PillText(cell, table),
+                        new Rectangle((int)pill.X + table.PillPad, (int)pill.Y + 1,
+                            Math.Max(1, table.BlockWidths[block] - table.PillPad * 2), textHeight),
+                        pillFlags);
                 }
                 x += table.BlockWidths[block] + table.Gap;
             }
         }
 
-        private void DrawLimitBar(Graphics graphics, int left, int width, int y, int barHeight, int remaining, string service)
+        /// <summary>한도 하나를 알약형 게이지로 그린다. 게이지 안에 이름·잔여 비율·남은 시간이 함께 들어간다.</summary>
+        private void DrawPillGauge(Graphics graphics, RectangleF bounds, int remaining, string service)
         {
-            if (width <= 1) return;
-            var bounds = new RectangleF(left, y, width, barHeight);
-            using var track = GlassForm.RoundedRectangle(bounds, barHeight / 2f);
-            using (var trackBrush = new SolidBrush(Color.FromArgb(46, ForeColor)))
-                graphics.FillPath(trackBrush, track);
-            var filled = bounds.Width * Math.Clamp(remaining, 0, 100) / 100f;
-            if (filled < 1) return;
-            var fillBounds = new RectangleF(bounds.X, bounds.Y, Math.Max(barHeight, filled), bounds.Height);
-            using var fillPath = GlassForm.RoundedRectangle(fillBounds, barHeight / 2f);
+            if (bounds.Width <= 1 || bounds.Height <= 1) return;
             var color = remaining < 30 ? ValueColor(remaining) : ServiceColor(service);
+            using var path = GlassForm.RoundedRectangle(bounds, bounds.Height / 2f);
+            using (var tint = new SolidBrush(Color.FromArgb(34, color)))
+                graphics.FillPath(tint, path);
+            using (var rim = new Pen(Color.FromArgb(90, color), 1f))
+                graphics.DrawPath(rim, path);
+
+            // 진행 표시는 알약 아래쪽 얇은 바로 두어 글자가 항상 배경 위에서 읽히게 한다.
+            var stripHeight = Math.Max(3, Dpi * 4 / 96);
+            var inset = Math.Max(4, Dpi * 5 / 96);
+            var strip = new RectangleF(bounds.X + inset, bounds.Bottom - stripHeight - Math.Max(1, Dpi * 2 / 96),
+                Math.Max(1, bounds.Width - inset * 2), stripHeight);
+            using (var track = GlassForm.RoundedRectangle(strip, stripHeight / 2f))
+            using (var trackBrush = new SolidBrush(Color.FromArgb(40, ForeColor)))
+                graphics.FillPath(trackBrush, track);
+            var filled = strip.Width * Math.Clamp(remaining, 0, 100) / 100f;
+            if (filled < 1) return;
+            var fillBounds = new RectangleF(strip.X, strip.Y, Math.Max(stripHeight, filled), strip.Height);
+            using var fillPath = GlassForm.RoundedRectangle(fillBounds, stripHeight / 2f);
             using var brush = new SolidBrush(Stale ? Color.FromArgb(150, color) : color);
             graphics.FillPath(brush, fillPath);
         }
+
+        /// <summary>알약 위쪽 영역에 이름·잔여 비율·남은 시간을 쓴다.</summary>
+        private void DrawPillText(Graphics graphics, string text, Rectangle bounds, TextFormatFlags flags)
+            => TextRenderer.DrawText(graphics, text, Font, bounds, ForeColor, flags);
+
+        private string PillText(Cell cell, TableLayout table)
+        {
+            var value = ValueText(cell.Remaining, Stale);
+            if (!table.ShowLabels) return table.ShowTimes ? $"{value} · {CleanReset(cell.Reset)}" : value;
+            return table.ShowTimes ? $"{cell.Label} {value} · {CleanReset(cell.Reset)}" : $"{cell.Label} {value}";
+        }
+
+        private static string CleanReset(string reset) => reset.Trim('(', ')');
 
         /// <summary>서비스마다 게이지바 색을 달리해 작업표시줄에서도 한눈에 구분한다.</summary>
         private Color ServiceColor(string service) => service switch
