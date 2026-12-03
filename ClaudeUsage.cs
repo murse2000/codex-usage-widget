@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -50,16 +51,82 @@ internal static class ClaudeCredentialStore
             }
             var credential = ParseCredential(json);
             if (credential is null) continue;
-            if (credential.ExpiresAt is { } expires && expires <= DateTimeOffset.UtcNow.AddMinutes(1))
-                throw new ClaudeAuthException("Claude Code 로그인이 만료되었습니다. claude에서 다시 로그인하세요.");
-            return credential;
+            return Validate(credential);
         }
+
+        // Claude Code가 Windows 자격 증명 관리자에 토큰을 보관하는 버전도 함께 확인한다.
+        if (ReadWindowsCredential() is { } stored) return Validate(stored);
+
         throw new ClaudeNotConfiguredException(readFailure
             ? "Claude Code 로그인 정보를 읽을 수 없습니다."
             : "Claude Code 로그인 정보가 없습니다.");
     }
 
-    internal static bool Exists() => CandidatePaths().Any(File.Exists);
+    private static ClaudeCredential Validate(ClaudeCredential credential)
+    {
+        if (credential.ExpiresAt is { } expires && expires <= DateTimeOffset.UtcNow.AddMinutes(1))
+            throw new ClaudeAuthException("Claude Code 로그인이 만료되었습니다. claude에서 다시 로그인하세요.");
+        return credential;
+    }
+
+    internal static bool Exists()
+        => CandidatePaths().Any(File.Exists) || ReadWindowsCredential() is not null;
+
+    /// <summary>자격 증명 관리자의 blob을 문자열로 푼다. UTF-8 JSON과 UTF-16(BOM)을 허용한다.</summary>
+    internal static string DecodeBlob(byte[] bytes)
+    {
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+            return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2).TrimEnd('\0');
+        var text = Encoding.UTF8.GetString(bytes);
+        var nul = text.IndexOf('\0');
+        return (nul >= 0 ? text[..nul] : text);
+    }
+
+    private static ClaudeCredential? ReadWindowsCredential()
+    {
+        foreach (var target in new[] { "Claude Code-credentials", "Claude Code" })
+        {
+            if (!CredRead(target, GenericCredential, 0, out var handle) || handle == IntPtr.Zero) continue;
+            try
+            {
+                var credential = Marshal.PtrToStructure<NativeCredential>(handle);
+                if (credential.CredentialBlobSize <= 0 || credential.CredentialBlob == IntPtr.Zero) continue;
+                var bytes = new byte[credential.CredentialBlobSize];
+                Marshal.Copy(credential.CredentialBlob, bytes, 0, bytes.Length);
+                if (ParseCredential(DecodeBlob(bytes)) is { } parsed) return parsed;
+            }
+            finally
+            {
+                CredFree(handle);
+            }
+        }
+        return null;
+    }
+
+    private const int GenericCredential = 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeCredential
+    {
+        internal int Flags;
+        internal int Type;
+        internal IntPtr TargetName;
+        internal IntPtr Comment;
+        internal long LastWritten;
+        internal int CredentialBlobSize;
+        internal IntPtr CredentialBlob;
+        internal int Persist;
+        internal int AttributeCount;
+        internal IntPtr Attributes;
+        internal IntPtr TargetAlias;
+        internal IntPtr UserName;
+    }
+
+    [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
+
+    [DllImport("advapi32.dll", EntryPoint = "CredFree")]
+    private static extern void CredFree(IntPtr credential);
 
     internal static string ResolvePath(string? configDirectory, string home)
         => string.IsNullOrWhiteSpace(configDirectory)

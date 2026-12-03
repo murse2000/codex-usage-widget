@@ -96,6 +96,16 @@ internal static class ClaudeVerification
         Check(ClaudeCredentialStore.ParseCredential("""{"claudeAiOauth":{"expiresAt":1}}""") is null,
             "토큰 없는 자격 증명 거부");
         Check(ClaudeCredentialStore.ParseCredential("not json") is null, "손상된 자격 증명 거부");
+
+        const string blobJson = "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-blob\"}}";
+        Check(ClaudeCredentialStore.DecodeBlob(Encoding.UTF8.GetBytes(blobJson)) == blobJson,
+            "자격 증명 관리자 UTF-8 blob 해독");
+        var utf16 = new byte[] { 0xFF, 0xFE }.Concat(Encoding.Unicode.GetBytes(blobJson)).ToArray();
+        Check(ClaudeCredentialStore.DecodeBlob(utf16) == blobJson, "자격 증명 관리자 UTF-16 blob 해독");
+        Check(ClaudeCredentialStore.DecodeBlob(Encoding.UTF8.GetBytes(blobJson + "\0"))
+            == blobJson, "blob 끝 NUL 제거");
+        Check(ClaudeCredentialStore.ParseCredential(ClaudeCredentialStore.DecodeBlob(Encoding.UTF8.GetBytes(blobJson)))
+            is { Token: "sk-ant-blob" }, "blob에서 토큰 추출");
     }
 
     private static void CredentialPathResolution()

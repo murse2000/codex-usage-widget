@@ -585,8 +585,8 @@ internal sealed class UsageForm : GlassForm
         if (settings.ShowCodex && codexStale) text += " · Codex 실패";
         if (settings.ShowClaude)
         {
-            if (claudeNotConfigured) text += " · Claude 로그인 필요";
-            else if (claudeAuthFailed) text += " · Claude 로그인 만료";
+            if (claudeNotConfigured) text += " · Claude Code 로그인 필요";
+            else if (claudeAuthFailed) text += " · Claude Code 로그인 만료";
             else if (claudeRateLimited) text += " · Claude 요청 제한";
             else if (claudeStale) text += " · Claude 조회 실패";
         }
