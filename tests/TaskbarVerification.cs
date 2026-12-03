@@ -152,10 +152,13 @@ internal static class TaskbarVerification
         Check(!twoRows.Text.Contains('\n'), "배지는 한 서비스만 한 줄로 표시");
         Check(twoRows.Text.StartsWith("Codex", StringComparison.Ordinal), "순환 시작은 첫 서비스");
         Wait(() => !Refreshing(badge));
+        var codexWidth = twoRows.Width;
         Invoke(badge, "Advance");
         Check(twoRows.Text.StartsWith("Go", StringComparison.Ordinal), "다음 서비스로 순환");
+        Check(twoRows.Width > codexWidth, "한도가 많은 서비스는 배지 너비를 늘림");
         Invoke(badge, "Advance");
         Check(twoRows.Text.StartsWith("Codex", StringComparison.Ordinal), "마지막 다음은 첫 서비스로 순환");
+        Check(twoRows.Width == codexWidth, "한도가 적은 서비스는 남는 공간 없이 너비를 줄임");
         var valueColor = twoRows.GetType().GetMethod("ValueColor", Flags)!;
         var warning = (Color)twoRows.GetType().GetProperty("WarningColor", Flags)!.GetValue(twoRows)!;
         var danger = (Color)twoRows.GetType().GetProperty("DangerColor", Flags)!.GetValue(twoRows)!;

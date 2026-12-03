@@ -167,6 +167,11 @@ internal sealed class TaskbarBadge : IDisposable
             if (string.IsNullOrEmpty(rows[next].Service)) continue;
             currentRow = next;
             ApplyText();
+            if (button is { IsDisposed: false } current && current.SlotWidth > 0)
+            {
+                using var graphics = current.CreateGraphics();
+                current.Width = WidthForCurrent(graphics, current.Font, current.Dpi, current.SlotWidth);
+            }
             button?.Invalidate();
             return;
         }
@@ -331,6 +336,9 @@ internal sealed class TaskbarBadge : IDisposable
             }
             var location = FindSpace(layout.Bounds, layout.Occupied, size, margin);
             if (location is null) { button.Visible = false; return; }
+            button.SlotWidth = size.Width;
+            if (mode != BadgeMode.Micro)
+                size.Width = WidthForCurrent(graphics, button.Font, layout.Dpi, size.Width);
             button.SetBounds(location.Value.X - layout.Bounds.X, location.Value.Y - layout.Bounds.Y, size.Width, size.Height);
             using var outline = GlassForm.RoundedRectangle(button.ClientRectangle, layout.Dpi * 8f / 96);
             var previous = button.Region;
@@ -434,6 +442,16 @@ internal sealed class TaskbarBadge : IDisposable
         var lineHeight = Math.Max(1, Measure(graphics, "Ag", font).Height);
         var height = rows.Count * lineHeight + (int)Math.Round(4 * scale);
         return new(width, height, lineHeight, serviceWidth, gap, halfGap, labelWidths, valueWidths, timeWidths, blockWidths, showLabels, showTimes);
+    }
+
+    /// <summary>현재 서비스의 한도 수에 맞춘 배지 너비. 예약된 최대 너비는 넘지 않는다.</summary>
+    private int WidthForCurrent(Graphics graphics, Font font, int dpi, int maxWidth)
+    {
+        if (rows.Count == 0) return maxWidth;
+        var row = rows[Math.Clamp(currentRow, 0, rows.Count - 1)];
+        var left = dpi * 40 / 96;
+        var table = MeasureTable(graphics, font, new[] { row }, stale, left, dpi, mode);
+        return Math.Min(maxWidth, Math.Max(dpi * 64 / 96, table.Width));
     }
 
     private sealed record MicroLine(string Tag, int Remaining, bool Stale)
@@ -594,6 +612,7 @@ internal sealed class TaskbarBadge : IDisposable
         internal int Dpi { get; }
         internal IReadOnlyList<Row> Rows { get; set; } = Array.Empty<Row>();
         internal int CurrentIndex { get; set; }
+        internal int SlotWidth { get; set; }
         internal BadgeMode Mode { get; set; } = BadgeMode.Full;
         internal bool Stale { get; set; }
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
