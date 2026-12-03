@@ -282,6 +282,12 @@ internal static class TaskbarVerification
         Check(values.Max() > values.Min() + 50, "5시간과 월간 값이 서로 다른 실제 X 좌표에 렌더링");
         var bar = RedPixels(image, top + lineHeight, height, left);
         Check(bar.Count > 0 && bar.Max() > left + 10, "글자 아래에 잔여량 게이지바 렌더링");
+        var barHeight = Math.Max(2, dpi * 3 / 96);
+        var barY = Math.Max(0, height - barHeight - Math.Max(1, dpi * 2 / 96));
+        var barRow = RedPixels(image, barY + barHeight / 2, barY + barHeight / 2 + 1, left);
+        var segments = barRow.Count == 0 ? 0
+            : 1 + barRow.Zip(barRow.Skip(1), (first, second) => second - first).Count(gap => gap > 6);
+        Check(segments >= 2, "서비스의 한도마다 각각 게이지바 렌더링");
     }
 
     private static List<int> RedPixels(Bitmap image, int top, int bottom, int left)

@@ -666,6 +666,8 @@ internal sealed class TaskbarBadge : IDisposable
             var currentIndex = Math.Clamp(CurrentIndex, 0, Rows.Count - 1);
             var row = Rows[currentIndex];
             var y = top;
+            var barHeight = Math.Max(2, Dpi * 3 / 96);
+            var barY = Math.Max(0, Height - barHeight - Math.Max(1, Dpi * 2 / 96));
             DrawService(e.Graphics, row.Service, left, y, table.ServiceWidth, table.LineHeight, leftFlags);
             var x = left + table.ServiceWidth + table.Gap;
             for (var block = 0; block < row.Cells.Count && block < table.BlockWidths.Length; block++)
@@ -682,29 +684,25 @@ internal sealed class TaskbarBadge : IDisposable
                     if (table.ShowTimes)
                         TextRenderer.DrawText(e.Graphics, cell.Reset, Font,
                             new Rectangle(valueX + table.ValueWidths[block] + table.HalfGap, y, table.TimeWidths[block], table.LineHeight), ForeColor, leftFlags);
+                    // 한도마다 자기 글자 아래에 게이지를 따로 그려 5시간·주간을 한눈에 비교한다.
+                    DrawLimitBar(e.Graphics, x, table.BlockWidths[block], barY, barHeight, cell.Remaining, row.Service);
                 }
                 x += table.BlockWidths[block] + table.Gap;
             }
-            DrawGaugeBar(e.Graphics, row, left, Width - Dpi * 8 / 96, Height, barSpace);
         }
 
-        /// <summary>현재 서비스에서 가장 빠듯한 한도를 글자 아래 게이지바로 보여준다.</summary>
-        private void DrawGaugeBar(Graphics graphics, Row row, int left, int right, int height, int barSpace)
+        private void DrawLimitBar(Graphics graphics, int left, int width, int y, int barHeight, int remaining, string service)
         {
-            var cells = row.Cells.Where(cell => cell is not null).ToArray();
-            if (cells.Length == 0 || right <= left) return;
-            var primary = cells.MinBy(cell => cell!.Remaining)!;
-            var barHeight = Math.Max(2, Dpi * 3 / 96);
-            var y = Math.Max(0, height - barHeight - Math.Max(1, Dpi * 2 / 96));
-            var bounds = new RectangleF(left, y, right - left, barHeight);
+            if (width <= 1) return;
+            var bounds = new RectangleF(left, y, width, barHeight);
             using var track = GlassForm.RoundedRectangle(bounds, barHeight / 2f);
             using (var trackBrush = new SolidBrush(Color.FromArgb(46, ForeColor)))
                 graphics.FillPath(trackBrush, track);
-            var filled = bounds.Width * Math.Clamp(primary.Remaining, 0, 100) / 100f;
+            var filled = bounds.Width * Math.Clamp(remaining, 0, 100) / 100f;
             if (filled < 1) return;
             var fillBounds = new RectangleF(bounds.X, bounds.Y, Math.Max(barHeight, filled), bounds.Height);
             using var fillPath = GlassForm.RoundedRectangle(fillBounds, barHeight / 2f);
-            var color = primary.Remaining < 30 ? ValueColor(primary.Remaining) : ServiceColor(row.Service);
+            var color = remaining < 30 ? ValueColor(remaining) : ServiceColor(service);
             using var brush = new SolidBrush(Stale ? Color.FromArgb(150, color) : color);
             graphics.FillPath(brush, fillPath);
         }
