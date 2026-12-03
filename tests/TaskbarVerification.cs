@@ -156,6 +156,8 @@ internal static class TaskbarVerification
         Invoke(badge, "Advance");
         Check(twoRows.Text.StartsWith("Go", StringComparison.Ordinal), "다음 서비스로 순환");
         Check(twoRows.Width > codexWidth, "한도가 많은 서비스는 배지 너비를 늘림");
+        Check(twoRows.Region is { } grown && grown.IsVisible(twoRows.Width - 2, twoRows.Height / 2),
+            "넓어진 배지의 오른쪽 끝까지 표시 영역 유지");
         Invoke(badge, "Advance");
         Check(twoRows.Text.StartsWith("Codex", StringComparison.Ordinal), "마지막 다음은 첫 서비스로 순환");
         Check(twoRows.Width == codexWidth, "한도가 적은 서비스는 남는 공간 없이 너비를 줄임");

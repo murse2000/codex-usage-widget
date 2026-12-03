@@ -171,6 +171,11 @@ internal sealed class TaskbarBadge : IDisposable
             {
                 using var graphics = current.CreateGraphics();
                 current.Width = WidthForCurrent(graphics, current.Font, current.Dpi, current.SlotWidth);
+                // 폭이 바뀌면 둥근 표시 영역도 새 크기로 다시 맞춘다.
+                using var outline = GlassForm.RoundedRectangle(current.ClientRectangle, current.Dpi * 8f / 96);
+                var previous = current.Region;
+                current.Region = new Region(outline);
+                previous?.Dispose();
             }
             button?.Invalidate();
             return;
@@ -344,12 +349,14 @@ internal sealed class TaskbarBadge : IDisposable
             var previous = button.Region;
             button.Region = new Region(outline);
             previous?.Dispose();
-            var light = IsLightTheme();
-            button.BackColor = light ? Color.FromArgb(236, 242, 250) : Color.FromArgb(39, 43, 51);
+            var sampled = SampleTaskbarColor(location.Value, size);
+            var light = sampled is { } sample ? sample.GetBrightness() > 0.55f : IsLightTheme();
+            var background = sampled ?? (light ? Color.FromArgb(236, 242, 250) : Color.FromArgb(39, 43, 51));
+            button.BackColor = background;
             button.ForeColor = light ? Color.FromArgb(38, 60, 90) : Color.FromArgb(234, 241, 250);
             button.WarningColor = light ? Color.FromArgb(173, 109, 20) : Color.FromArgb(230, 169, 74);
             button.DangerColor = light ? Color.FromArgb(199, 58, 69) : Color.FromArgb(240, 120, 130);
-            button.FlatAppearance.MouseOverBackColor = light ? Color.FromArgb(213, 227, 248) : Color.FromArgb(62, 74, 91);
+            button.FlatAppearance.MouseOverBackColor = Blend(background, light ? Color.White : Color.Black, 0.14f);
             ApplyText();
             button.Visible = true;
             Native.SetWindowPos(button.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
@@ -379,6 +386,30 @@ internal sealed class TaskbarBadge : IDisposable
         // 피크가 시작·종료될 때 즉시 다시 그려 마지막 색이 남지 않게 한다.
         if (button is { IsDisposed: false }) button.Invalidate();
     }
+
+    /// <summary>배지가 놓일 자리의 실제 작업표시줄 색을 읽어 배경이 튀지 않게 한다.</summary>
+    private static Color? SampleTaskbarColor(Point location, Size size)
+    {
+        try
+        {
+            using var bitmap = new Bitmap(1, 1);
+            using var graphics = Graphics.FromImage(bitmap);
+            var x = location.X + Math.Max(1, size.Width - 10);
+            var y = location.Y + Math.Max(1, size.Height / 2);
+            graphics.CopyFromScreen(x, y, 0, 0, new Size(1, 1));
+            return bitmap.GetPixel(0, 0);
+        }
+        catch (Exception error) when (error is ExternalException or ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private static Color Blend(Color from, Color to, float amount)
+        => Color.FromArgb(
+            (int)Math.Clamp(from.R + (to.R - from.R) * amount, 0, 255),
+            (int)Math.Clamp(from.G + (to.G - from.G) * amount, 0, 255),
+            (int)Math.Clamp(from.B + (to.B - from.B) * amount, 0, 255));
 
     internal sealed record Layout(IntPtr Taskbar, Rectangle Bounds, int Dpi, Rectangle[] Occupied);
 
