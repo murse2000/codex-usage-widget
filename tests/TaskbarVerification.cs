@@ -156,9 +156,12 @@ internal static class TaskbarVerification
         Invoke(badge, "Advance");
         Check(twoRows.Text.StartsWith("Go", StringComparison.Ordinal), "다음 서비스로 순환");
         var slide = twoRows.GetType().GetProperty("SlideProgress", Flags)!;
+        var frame = twoRows.GetType().GetProperty("TransitionFrame", Flags)!;
         Check((float)slide.GetValue(twoRows)! < 1f, "서비스 전환 슬라이드 애니메이션 시작");
+        Check(frame.GetValue(twoRows) is Bitmap, "이전 서비스 화면을 캡처해 아래로 내림");
         Wait(() => (float)slide.GetValue(twoRows)! >= 1f);
         Check(Math.Abs((float)slide.GetValue(twoRows)! - 1f) < 0.001f, "슬라이드 애니메이션 완료");
+        Check(frame.GetValue(twoRows) is null, "전환 후 이전 화면 정리");
         Check(twoRows.Width > codexWidth, "한도가 많은 서비스는 배지 너비를 늘림");
         Check(twoRows.Region is { } grown && grown.IsVisible(twoRows.Width - 2, twoRows.Height / 2),
             "넓어진 배지의 오른쪽 끝까지 표시 영역 유지");

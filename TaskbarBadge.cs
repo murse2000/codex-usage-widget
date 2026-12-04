@@ -140,7 +140,12 @@ internal sealed class TaskbarBadge : IDisposable
         }
         current.SlideProgress = Math.Min(1f, current.SlideProgress + 0.09f);
         current.Invalidate();
-        if (current.SlideProgress >= 1f) animationTimer.Stop();
+        if (current.SlideProgress >= 1f)
+        {
+            current.TransitionFrame?.Dispose();
+            current.TransitionFrame = null;
+            animationTimer.Stop();
+        }
     }
 
     internal void Update(IReadOnlyList<Row> value, bool? stale = null)
@@ -179,6 +184,7 @@ internal sealed class TaskbarBadge : IDisposable
         {
             var next = (currentRow + step) % rows.Count;
             if (string.IsNullOrEmpty(rows[next].Service)) continue;
+            button?.CaptureTransition();
             currentRow = next;
             ApplyText();
             if (button is { IsDisposed: false } current && current.SlotWidth > 0)
@@ -687,6 +693,7 @@ internal sealed class TaskbarBadge : IDisposable
         internal int SlotWidth { get; set; }
         internal Color? CachedBackground { get; set; }
         internal float SlideProgress { get; set; } = 1f;
+        internal Bitmap? TransitionFrame { get; set; }
         internal BadgeMode Mode { get; set; } = BadgeMode.Full;
         internal bool Stale { get; set; }
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
@@ -731,36 +738,50 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(ClientRectangle.Contains(PointToClient(MousePosition)) ? FlatAppearance.MouseOverBackColor : BackColor);
-            // 서비스가 바뀌면 새 내용이 위에서 아래로 내려온다. TextRenderer도 함께 움직이도록 좌표에 직접 더한다.
-            var offsetY = (int)Math.Round(-(1f - SlideProgress) * (Height + 8f));
+            var progress = SlideProgress;
+            if (progress < 1f && TransitionFrame is { } previous)
+            {
+                // 이전 내용은 아래로 빠져나가고, 새 내용은 위에서 내려와 자리를 채운다.
+                var oldY = (int)Math.Round(progress * Height);
+                var newY = (int)Math.Round((progress - 1f) * Height);
+                e.Graphics.DrawImage(previous, 0, oldY);
+                DrawContent(e.Graphics, newY);
+                return;
+            }
+            DrawContent(e.Graphics, 0);
+        }
+
+        /// <summary>현재 서비스 내용을 주어진 세로 오프셋에 그린다. 글자까지 함께 움직이도록 좌표를 직접 더한다.</summary>
+        private void DrawContent(Graphics graphics, int offsetY)
+        {
             var left = Dpi * 40 / 96;
             if (Rows.Count == 0)
             {
-                e.Graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2);
-                TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(left, 0, Width - left - Dpi * 8 / 96, Height),
+                graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2 + offsetY);
+                TextRenderer.DrawText(graphics, Text, Font, new Rectangle(left, offsetY, Width - left - Dpi * 8 / 96, Height),
                     ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                 return;
             }
             if (Mode == BadgeMode.Micro)
             {
-                var micro = MeasureMicro(e.Graphics, Font, Rows, Dpi, Stale);
+                var micro = MeasureMicro(graphics, Font, Rows, Dpi, Stale);
                 var microTop = (Height - micro.Lines.Count * micro.LineHeight) / 2 + offsetY;
                 var microFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
                 for (var index = 0; index < micro.Lines.Count; index++)
-                    DrawMicroLine(e.Graphics, micro.Lines[index], micro.LeftPad, microTop + index * micro.LineHeight, micro.TextWidth, micro.LineHeight, microFlags);
+                    DrawMicroLine(graphics, micro.Lines[index], micro.LeftPad, microTop + index * micro.LineHeight, micro.TextWidth, micro.LineHeight, microFlags);
                 return;
             }
-            e.Graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2 + offsetY);
+            graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2 + offsetY);
 
             var leftFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
             var currentIndex = Math.Clamp(CurrentIndex, 0, Rows.Count - 1);
             var row = Rows[currentIndex];
-            var table = MeasureTable(e.Graphics, Font, new[] { row }, Stale, left, Dpi, Mode);
+            var table = MeasureTable(graphics, Font, new[] { row }, Stale, left, Dpi, Mode);
             var pillTop = (Height - table.PillHeight) / 2 + offsetY;
             var serviceY = pillTop + Math.Max(0, (table.PillHeight - table.LineHeight) / 2);
             var pillFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
-            DrawService(e.Graphics, row.Service, left, serviceY, table.ServiceWidth, table.LineHeight, leftFlags);
+            DrawService(graphics, row.Service, left, serviceY, table.ServiceWidth, table.LineHeight, leftFlags);
             var x = left + table.ServiceWidth + table.Gap;
             for (var block = 0; block < row.Cells.Count && block < table.BlockWidths.Length; block++)
             {
@@ -769,15 +790,28 @@ internal sealed class TaskbarBadge : IDisposable
                 if (cell is not null)
                 {
                     var pill = new RectangleF(x, pillTop, table.BlockWidths[block], table.PillHeight);
-                    DrawPillGauge(e.Graphics, pill, cell.Remaining, row.Service);
+                    DrawPillGauge(graphics, pill, cell.Remaining, row.Service);
                     var textHeight = Math.Max(1, table.PillHeight - Math.Max(6, Dpi * 8 / 96));
-                    DrawPillText(e.Graphics, PillText(cell, table),
+                    DrawPillText(graphics, PillText(cell, table),
                         new Rectangle((int)pill.X + table.PillPad, (int)pill.Y + 1,
                             Math.Max(1, table.BlockWidths[block] - table.PillPad * 2), textHeight),
                         pillFlags);
                 }
                 x += table.BlockWidths[block] + table.Gap;
             }
+        }
+
+        /// <summary>전환이 시작되기 직전 화면을 저장해 아래로 빠져나가는 동안 다시 그린다.</summary>
+        internal void CaptureTransition()
+        {
+            TransitionFrame?.Dispose();
+            TransitionFrame = null;
+            if (Width <= 0 || Height <= 0) return;
+            var frame = new Bitmap(Width, Height);
+            using var graphics = Graphics.FromImage(frame);
+            graphics.Clear(BackColor);
+            DrawContent(graphics, 0);
+            TransitionFrame = frame;
         }
 
         /// <summary>한도 하나를 알약형 게이지로 그린다. 게이지 안에 이름·잔여 비율·남은 시간이 함께 들어간다.</summary>
@@ -892,7 +926,7 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void Dispose(bool disposing)
         {
             base.Dispose(disposing);
-            if (disposing) { textFont.Dispose(); iconImage.Dispose(); }
+            if (disposing) { textFont.Dispose(); iconImage.Dispose(); TransitionFrame?.Dispose(); }
         }
     }
 
