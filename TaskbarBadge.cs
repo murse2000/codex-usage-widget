@@ -190,7 +190,7 @@ internal sealed class TaskbarBadge : IDisposable
                 var previous = current.Region;
                 current.Region = new Region(outline);
                 previous?.Dispose();
-                // 새 서비스 내용이 오른쪽에서 왼쪽으로 미끄러져 들어온다.
+                // 새 서비스 내용이 위에서 아래로 내려온다.
                 current.SlideProgress = 0f;
                 animationTimer.Stop();
                 animationTimer.Start();
@@ -731,9 +731,8 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(ClientRectangle.Contains(PointToClient(MousePosition)) ? FlatAppearance.MouseOverBackColor : BackColor);
-            // 서비스가 바뀌면 새 내용이 오른쪽에서 왼쪽으로 미끄러져 들어온다.
-            var slide = (1f - SlideProgress) * (Width + 24f);
-            if (slide > 0.5f) e.Graphics.TranslateTransform(slide, 0f);
+            // 서비스가 바뀌면 새 내용이 위에서 아래로 내려온다. TextRenderer도 함께 움직이도록 좌표에 직접 더한다.
+            var offsetY = (int)Math.Round(-(1f - SlideProgress) * (Height + 8f));
             var left = Dpi * 40 / 96;
             if (Rows.Count == 0)
             {
@@ -745,19 +744,19 @@ internal sealed class TaskbarBadge : IDisposable
             if (Mode == BadgeMode.Micro)
             {
                 var micro = MeasureMicro(e.Graphics, Font, Rows, Dpi, Stale);
-                var microTop = Math.Max(0, (Height - micro.Lines.Count * micro.LineHeight) / 2);
+                var microTop = (Height - micro.Lines.Count * micro.LineHeight) / 2 + offsetY;
                 var microFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
                 for (var index = 0; index < micro.Lines.Count; index++)
                     DrawMicroLine(e.Graphics, micro.Lines[index], micro.LeftPad, microTop + index * micro.LineHeight, micro.TextWidth, micro.LineHeight, microFlags);
                 return;
             }
-            e.Graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2);
+            e.Graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2 + offsetY);
 
             var leftFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
             var currentIndex = Math.Clamp(CurrentIndex, 0, Rows.Count - 1);
             var row = Rows[currentIndex];
             var table = MeasureTable(e.Graphics, Font, new[] { row }, Stale, left, Dpi, Mode);
-            var pillTop = Math.Max(0, (Height - table.PillHeight) / 2);
+            var pillTop = (Height - table.PillHeight) / 2 + offsetY;
             var serviceY = pillTop + Math.Max(0, (table.PillHeight - table.LineHeight) / 2);
             var pillFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
