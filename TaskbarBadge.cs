@@ -345,12 +345,15 @@ internal sealed class TaskbarBadge : IDisposable
             button.SlotWidth = slotWidth;
             if (mode != BadgeMode.Micro)
                 size.Width = WidthForCurrent(graphics, button.Font, layout.Dpi, slotWidth);
-            var sampled = SampleTaskbarColor(location.Value, slotWidth, size.Height, margin);
+            // 배지가 보이기 전에 한 번만 읽어 두고, 갱신할 때마다 색이 바뀌지 않게 한다.
+            if (button.CachedBackground is null)
+                button.CachedBackground = SampleTaskbarColor(location.Value, slotWidth, size.Height, margin);
             button.SetBounds(location.Value.X - layout.Bounds.X, location.Value.Y - layout.Bounds.Y, size.Width, size.Height);
             using var outline = GlassForm.RoundedRectangle(button.ClientRectangle, layout.Dpi * 8f / 96);
             var previous = button.Region;
             button.Region = new Region(outline);
             previous?.Dispose();
+            var sampled = button.CachedBackground;
             var light = sampled is { } sample ? sample.GetBrightness() > 0.55f : IsLightTheme();
             var background = sampled ?? (light ? Color.FromArgb(236, 242, 250) : Color.FromArgb(39, 43, 51));
             button.BackColor = background;
@@ -388,22 +391,38 @@ internal sealed class TaskbarBadge : IDisposable
         if (button is { IsDisposed: false }) button.Invalidate();
     }
 
-    /// <summary>배지 오른쪽 여유 공간의 중앙 높이에서 실제 작업표시줄 색을 읽는다.</summary>
+    /// <summary>배지 오른쪽 여유 공간의 여러 지점에서 작업표시줄 색을 읽어 중간값을 쓴다.</summary>
     private static Color? SampleTaskbarColor(Point location, int width, int height, int margin)
     {
+        var colors = new List<Color>(6);
         try
         {
+            var x0 = location.X + width + 1;
+            var x1 = location.X + width + Math.Max(1, margin / 2);
+            var center = location.Y + Math.Max(1, height / 2);
             using var bitmap = new Bitmap(1, 1);
             using var graphics = Graphics.FromImage(bitmap);
-            var x = location.X + width + Math.Max(1, margin / 2);
-            var y = location.Y + Math.Max(1, height / 2);
-            graphics.CopyFromScreen(x, y, 0, 0, new Size(1, 1));
-            return bitmap.GetPixel(0, 0);
+            foreach (var x in new[] { x0, x1 })
+                foreach (var y in new[] { center - 4, center, center + 4 })
+                {
+                    graphics.CopyFromScreen(x, y, 0, 0, new Size(1, 1));
+                    colors.Add(bitmap.GetPixel(0, 0));
+                }
         }
         catch (Exception error) when (error is ExternalException or ArgumentException or InvalidOperationException or Win32Exception)
         {
-            return null;
+            return colors.Count == 0 ? null : Median(colors);
         }
+        return colors.Count == 0 ? null : Median(colors);
+    }
+
+    private static Color Median(List<Color> colors)
+    {
+        static int Pick(List<int> values) => values.OrderBy(value => value).ElementAt(values.Count / 2);
+        return Color.FromArgb(
+            Pick(colors.Select(color => (int)color.R).ToList()),
+            Pick(colors.Select(color => (int)color.G).ToList()),
+            Pick(colors.Select(color => (int)color.B).ToList()));
     }
 
     private static Color Blend(Color from, Color to, float amount)
@@ -646,6 +665,7 @@ internal sealed class TaskbarBadge : IDisposable
         internal IReadOnlyList<Row> Rows { get; set; } = Array.Empty<Row>();
         internal int CurrentIndex { get; set; }
         internal int SlotWidth { get; set; }
+        internal Color? CachedBackground { get; set; }
         internal BadgeMode Mode { get; set; } = BadgeMode.Full;
         internal bool Stale { get; set; }
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
