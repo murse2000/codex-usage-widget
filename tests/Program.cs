@@ -750,6 +750,9 @@ internal static class Program
         Check((bool)settingsType.GetProperty("ShowOpenCodeGo")!.GetValue(oldSettings)!, "기존 설정에는 OpenCode Go 표시 기본값 유지");
         Check(settingsType.GetProperty("OpenCodeGoKey")!.GetValue(oldSettings) is null, "기존 설정에는 API 키 없음");
         Check(form.Region is { } region && !region.IsVisible(0, 0) && region.IsVisible(form.ClientSize.Width / 2, form.ClientSize.Height / 2), "메인 창 둥근 모서리와 클릭 영역");
+        var header = form.Controls.OfType<Panel>().First();
+        var settingsButton = header.Controls.OfType<Button>().Single(button => button.AccessibleName == "위젯 설정");
+        Check(settingsButton.Text.Length == 0, "설정 버튼은 글자 대신 아이콘으로 표시");
         Check(form.BackColor.GetBrightness() > 0.8 && Board(form).Width > 0 && Status(form).ForeColor.GetBrightness() < 0.5, "밝은 배경과 짙은 글자 색상");
         var previous = form.TopMost;
         FormType.GetMethod("ShowOpacityPicker", Private)!.Invoke(form, null);

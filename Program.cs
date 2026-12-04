@@ -177,10 +177,11 @@ internal sealed class UsageForm : GlassForm
         refreshButton.Click += async (_, _) => await RefreshUsageAsync();
         header.Controls.Add(refreshButton);
 
-        var opacityButton = new Button { Text = "◐", AccessibleName = "위젯 설정" };
-        StyleButton(opacityButton, new Point(180, 2), new Size(20, 20), 9);
-        opacityButton.Click += (_, _) => ShowOpacityPicker();
-        header.Controls.Add(opacityButton);
+        var settingsButton = new IconButton(IconButton.Icon.Settings);
+        StyleButton(settingsButton, new Point(180, 2), new Size(20, 20));
+        settingsButton.AccessibleName = "위젯 설정";
+        settingsButton.Click += (_, _) => ShowOpacityPicker();
+        header.Controls.Add(settingsButton);
 
         var close = new IconButton(IconButton.Icon.Close);
         StyleButton(close, new Point(225, 2), new Size(20, 20));
@@ -240,7 +241,7 @@ internal sealed class UsageForm : GlassForm
 
     private sealed class IconButton : Button
     {
-        public enum Icon { Refresh, Close }
+        public enum Icon { Refresh, Settings, Close }
 
         private readonly Icon icon;
 
@@ -264,6 +265,22 @@ internal sealed class UsageForm : GlassForm
             {
                 e.Graphics.DrawLine(pen, centerX - 3.5f, centerY - 3.5f, centerX + 3.5f, centerY + 3.5f);
                 e.Graphics.DrawLine(pen, centerX + 3.5f, centerY - 3.5f, centerX - 3.5f, centerY + 3.5f);
+            }
+            else if (icon == Icon.Settings)
+            {
+                // 톱니바퀴: 가운데 원 + 8개의 짧은 이 + 안쪽 원.
+                const float radius = 3.4f;
+                e.Graphics.DrawEllipse(pen, centerX - radius, centerY - radius, radius * 2, radius * 2);
+                for (var step = 0; step < 8; step++)
+                {
+                    var angle = step * Math.PI / 4;
+                    var inner = radius + 0.9f;
+                    var outer = radius + 2.4f;
+                    e.Graphics.DrawLine(pen,
+                        centerX + (float)Math.Cos(angle) * inner, centerY + (float)Math.Sin(angle) * inner,
+                        centerX + (float)Math.Cos(angle) * outer, centerY + (float)Math.Sin(angle) * outer);
+                }
+                e.Graphics.DrawEllipse(pen, centerX - 1.1f, centerY - 1.1f, 2.2f, 2.2f);
             }
             else
             {
