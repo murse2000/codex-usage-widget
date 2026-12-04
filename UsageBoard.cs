@@ -130,7 +130,7 @@ internal sealed class UsageBoard : Control
         {
             DrawText(graphics, window.Label, labelFont, Muted,
                 new RectangleF(left, rowTop - 2f * scale, bounds.Width - 120f * scale, 18f * scale), StringAlignment.Near);
-            DrawText(graphics, $"{window.Remaining}% 남음", percentFont, RemainingColor(window.Remaining, accent),
+            DrawText(graphics, $"{window.Remaining}% 남음", percentFont, RemainingColor(window.Remaining),
                 new RectangleF(bounds.Right - 150f * scale, rowTop - 6f * scale, 134f * scale, 26f * scale), StringAlignment.Far);
 
             var bar = new RectangleF(left, rowTop + 20f * scale, barWidth, 6f * scale);
@@ -142,7 +142,7 @@ internal sealed class UsageBoard : Control
             {
                 var fillBounds = new RectangleF(bar.X, bar.Y, filled, bar.Height);
                 using var fillPath = GlassForm.RoundedRectangle(fillBounds, bar.Height / 2f);
-                using var barBrush = new SolidBrush(RemainingColor(window.Remaining, accent));
+                using var barBrush = new SolidBrush(RemainingColor(window.Remaining));
                 graphics.FillPath(barBrush, fillPath);
                 using var gloss = new LinearGradientBrush(fillBounds,
                     Color.FromArgb(90, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f);
@@ -189,8 +189,8 @@ internal sealed class UsageBoard : Control
     }
 
     /// <summary>잔여량에 따라 게이지 색을 정한다. 30% 미만은 경고, 10% 미만은 위험이다.</summary>
-    internal static Color RemainingColor(int remaining, Color accent)
-        => remaining < 10 ? Danger : remaining < 30 ? Warning : accent;
+    internal static Color RemainingColor(int remaining)
+        => UsagePalette.ForRemaining(remaining, Warning, Danger);
 
     private static TimeSpan ResetLeft(long resetsAt)
     {

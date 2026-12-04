@@ -23,6 +23,7 @@ internal sealed class TaskbarBadge : IDisposable
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 10000 };
     private readonly System.Windows.Forms.Timer rainbowTimer = new() { Interval = 90 };
     private readonly System.Windows.Forms.Timer rotationTimer = new() { Interval = 6000 };
+    private readonly System.Windows.Forms.Timer animationTimer = new() { Interval = 16 };
     private readonly ToolTip toolTip = new()
     {
         InitialDelay = 350,
@@ -63,6 +64,7 @@ internal sealed class TaskbarBadge : IDisposable
         this.openWidget = openWidget;
         timer.Tick += (_, _) => _ = RefreshAsync();
         rotationTimer.Tick += (_, _) => Advance();
+        animationTimer.Tick += (_, _) => StepAnimation();
         rainbowTimer.Tick += (_, _) =>
         {
             if (button is { IsDisposed: false, Visible: true }) button.Invalidate();
@@ -129,6 +131,18 @@ internal sealed class TaskbarBadge : IDisposable
         if (timer.Enabled) _ = RefreshAsync();
     }
 
+    private void StepAnimation()
+    {
+        if (button is not { IsDisposed: false } current)
+        {
+            animationTimer.Stop();
+            return;
+        }
+        current.SlideProgress = Math.Min(1f, current.SlideProgress + 0.09f);
+        current.Invalidate();
+        if (current.SlideProgress >= 1f) animationTimer.Stop();
+    }
+
     internal void Update(IReadOnlyList<Row> value, bool? stale = null)
     {
         stateVersion++;
@@ -176,6 +190,10 @@ internal sealed class TaskbarBadge : IDisposable
                 var previous = current.Region;
                 current.Region = new Region(outline);
                 previous?.Dispose();
+                // 새 서비스 내용이 오른쪽에서 왼쪽으로 미끄러져 들어온다.
+                current.SlideProgress = 0f;
+                animationTimer.Stop();
+                animationTimer.Start();
             }
             button?.Invalidate();
             return;
@@ -652,6 +670,8 @@ internal sealed class TaskbarBadge : IDisposable
         timer.Dispose();
         rotationTimer.Stop();
         rotationTimer.Dispose();
+        animationTimer.Stop();
+        animationTimer.Dispose();
         rainbowTimer.Stop();
         rainbowTimer.Dispose();
         toolTip.Dispose();
@@ -666,6 +686,7 @@ internal sealed class TaskbarBadge : IDisposable
         internal int CurrentIndex { get; set; }
         internal int SlotWidth { get; set; }
         internal Color? CachedBackground { get; set; }
+        internal float SlideProgress { get; set; } = 1f;
         internal BadgeMode Mode { get; set; } = BadgeMode.Full;
         internal bool Stale { get; set; }
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
@@ -710,6 +731,9 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(ClientRectangle.Contains(PointToClient(MousePosition)) ? FlatAppearance.MouseOverBackColor : BackColor);
+            // 서비스가 바뀌면 새 내용이 오른쪽에서 왼쪽으로 미끄러져 들어온다.
+            var slide = (1f - SlideProgress) * (Width + 24f);
+            if (slide > 0.5f) e.Graphics.TranslateTransform(slide, 0f);
             var left = Dpi * 40 / 96;
             if (Rows.Count == 0)
             {
@@ -761,11 +785,11 @@ internal sealed class TaskbarBadge : IDisposable
         private void DrawPillGauge(Graphics graphics, RectangleF bounds, int remaining, string service)
         {
             if (bounds.Width <= 1 || bounds.Height <= 1) return;
-            var color = remaining < 30 ? ValueColor(remaining) : ServiceColor(service);
+            var serviceColor = ServiceColor(service);
             using var path = GlassForm.RoundedRectangle(bounds, bounds.Height / 2f);
-            using (var tint = new SolidBrush(Color.FromArgb(34, color)))
+            using (var tint = new SolidBrush(Color.FromArgb(34, serviceColor)))
                 graphics.FillPath(tint, path);
-            using (var rim = new Pen(Color.FromArgb(90, color), 1f))
+            using (var rim = new Pen(Color.FromArgb(90, serviceColor), 1f))
                 graphics.DrawPath(rim, path);
 
             // 진행 표시는 알약 아래쪽 얇은 바로 두어 글자가 항상 배경 위에서 읽히게 한다.
@@ -780,7 +804,8 @@ internal sealed class TaskbarBadge : IDisposable
             if (filled < 1) return;
             var fillBounds = new RectangleF(strip.X, strip.Y, Math.Max(stripHeight, filled), strip.Height);
             using var fillPath = GlassForm.RoundedRectangle(fillBounds, stripHeight / 2f);
-            using var brush = new SolidBrush(Stale ? Color.FromArgb(150, color) : color);
+            var barColor = UsagePalette.ForRemaining(remaining, WarningColor, DangerColor);
+            using var brush = new SolidBrush(Stale ? Color.FromArgb(150, barColor) : barColor);
             graphics.FillPath(brush, fillPath);
         }
 

@@ -114,6 +114,7 @@ internal static class Program
             CheckNullSettingsNormalized(settingsPath);
             CheckCorruptSettingsIsolated(settingsPath);
             CheckBadgeTime();
+            CheckUsagePalette();
             CheckTrayIcon(form);
             CheckForecastLayout(form);
             CheckForecastIntegration(form);
@@ -232,6 +233,21 @@ internal static class Program
         Check((string)method.Invoke(null, new object[] { 10080, TimeSpan.FromHours(59.5) })! == "(59시간)", "주간 초기화는 시간 단위 표시");
         Check((string)method.Invoke(null, new object[] { 300, TimeSpan.FromMinutes(245) })! == "(245분)", "5시간 초기화는 분 단위 표시");
         Check((string)method.Invoke(null, new object[] { 0, TimeSpan.FromHours(10 * 24 + 19) })! == "(10일 19시간)", "월간 초기화는 일·시간 표시");
+    }
+
+    private static void CheckUsagePalette()
+    {
+        var warning = Color.FromArgb(173, 109, 20);
+        var danger = Color.FromArgb(199, 58, 69);
+        var high = UsagePalette.ForRemaining(90, warning, danger);
+        var mid = UsagePalette.ForRemaining(55, warning, danger);
+        var low = UsagePalette.ForRemaining(20, warning, danger);
+        var critical = UsagePalette.ForRemaining(5, warning, danger);
+        Check(high.R < mid.R && mid.R < low.R, "남은 양이 줄수록 초록에서 경고색으로 변함");
+        Check(low == warning && critical == danger, "30% 미만 경고·10% 미만 위험 색상");
+        Check(high != mid && mid != low, "남은 양에 따라 게이지 색이 연속으로 변함");
+        Check(UsagePalette.ForRemaining(100, warning, danger) == UsagePalette.ForRemaining(80, warning, danger),
+            "80% 이상은 같은 초록색");
     }
 
     private static void CheckTrayIcon(Form form)
