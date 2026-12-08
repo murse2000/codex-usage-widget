@@ -491,7 +491,7 @@ internal sealed class TaskbarBadge : IDisposable
         var showTimes = mode == BadgeMode.Full;
         var serviceWidth = 0;
         var columns = 0;
-        var logoWidth = Math.Max(1, (int)Math.Round(14 * scale));
+        var logoWidth = Math.Max(1, (int)Math.Round(16 * scale));
         foreach (var row in rows)
         {
             serviceWidth = Math.Max(serviceWidth, logoWidth);
@@ -789,7 +789,7 @@ internal sealed class TaskbarBadge : IDisposable
             var pillFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
             // 서비스 이름 글자 대신 로고로 구분한다.
-            var logoSize = Dpi * 14f / 96f;
+            var logoSize = Dpi * 16f / 96f;
             var logoY = pillTop + (table.PillHeight - logoSize) / 2f;
             var now = DateTimeOffset.Now;
             var logoColor = row.Service == "Go" && DeepSeekPeak.IsPeak(now)
