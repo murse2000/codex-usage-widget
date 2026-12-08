@@ -146,7 +146,17 @@ internal sealed class HistoryChart : Control
 
     internal void SetData(IReadOnlyList<UsageHistorySegment> value, DateTimeOffset now, TimeSpan range)
     {
-        segments = value;
+        // 리셋 주기별 조각을 유지해 0으로 떨어지는 선을 잇지 않는다.
+        // 구간마다 최근 60주기, 조각마다 80점으로 제한해 30일 기록에서도 가볍게 그린다.
+        segments = value
+            .Where(segment => segment.Points.Count > 0)
+            .GroupBy(segment => (segment.Service, segment.Key))
+            .SelectMany(group => group
+                .OrderByDescending(segment => segment.Points[^1].TimestampUtc)
+                .Take(60))
+            .Select(segment => new UsageHistorySegment(segment.Service, segment.Key, segment.Label,
+                segment.ResetsAt, UsageHistorySeries.Downsample(segment.Points, 80)))
+            .ToArray();
         this.now = now;
         this.range = range;
         Invalidate();
@@ -200,14 +210,20 @@ internal sealed class HistoryChart : Control
                     (int)(plot.Bottom + 7f * scale)), AxisColor, TextFormatFlags.NoPadding);
         }
 
+        var latestByKey = segments
+            .GroupBy(segment => (segment.Service, segment.Key))
+            .ToDictionary(group => group.Key,
+                group => group.OrderByDescending(segment => segment.Points[^1].TimestampUtc).First());
         var projected = segments
             .Select(segment => (segment, points: segment.Points.Select(point => Project(point, plot, start)).ToArray()))
             .Where(item => item.points.Length > 0)
             .ToArray();
 
-        // 영역은 먼저 모두 깔고, 그 위에 선을 그려 겹침을 정리한다.
+        // 오래된 리셋 주기는 선으로만 그리고, 현재 주기만 은은한 영역을 채운다.
         foreach (var (segment, points) in projected.Where(item => item.points.Length > 1))
         {
+            if (!latestByKey.TryGetValue((segment.Service, segment.Key), out var latest)
+                || !ReferenceEquals(latest, segment)) continue;
             using var line = SmoothLine(points);
             using var area = (GraphicsPath)line.Clone();
             area.AddLine(points[^1], new PointF(points[^1].X, plot.Bottom));
@@ -216,14 +232,13 @@ internal sealed class HistoryChart : Control
             var color = ColorFor(segment);
             using var fill = new LinearGradientBrush(
                 new RectangleF(plot.Left, plot.Top, plot.Width, plot.Height),
-                Color.FromArgb(52, color), Color.FromArgb(0, color), 90f);
+                Color.FromArgb(46, color), Color.FromArgb(0, color), 90f);
             g.FillPath(fill, area);
         }
 
         foreach (var (segment, points) in projected)
         {
-            var color = ColorFor(segment);
-            if (points.Length == 1)
+            var color = ColorFor(segment);            if (points.Length == 1)
             {
                 using var dot = new SolidBrush(color);
                 g.FillEllipse(dot, points[0].X - 2.6f * scale, points[0].Y - 2.6f * scale, 5.2f * scale, 5.2f * scale);

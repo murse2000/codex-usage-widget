@@ -139,6 +139,29 @@ internal static class HistoryVerification
                 empty.Close();
             }
 
+            var stressNow = new DateTimeOffset(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);
+            var stress = new List<UsageHistorySegment>();
+            for (var cycle = 0; cycle < 80; cycle++)
+            {
+                var resetsAt = stressNow.AddDays(-30).AddMinutes(cycle * 400).ToUnixTimeSeconds();
+                var points = Enumerable.Range(0, 120)
+                    .Select(index => new UsageHistoryPoint(
+                        stressNow.AddDays(-30).AddMinutes(cycle * 400 + index).ToUnixTimeSeconds(),
+                        "Codex", "300", "5시간", 100 - index % 100, resetsAt))
+                    .ToArray();
+                stress.Add(new UsageHistorySegment("Codex", "300", "5시간", resetsAt, points));
+            }
+            using (var chart = new HistoryChart { Size = new Size(560, 320) })
+            {
+                chart.SetData(stress, stressNow, TimeSpan.FromDays(30));
+                using var bitmap = new Bitmap(chart.Width, chart.Height);
+                chart.DrawToBitmap(bitmap, chart.ClientRectangle);
+                var field = typeof(HistoryChart).GetField("segments",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                var stored = (IReadOnlyList<UsageHistorySegment>)field.GetValue(chart)!;
+                Check(stored.Count <= 60, "리셋 조각이 많아도 최근 60주기로 제한");
+            }
+
             store.DeleteAll();
             Check(!Directory.EnumerateFiles(directory, "history-*.jsonl").Any(), "히스토리 전체 삭제");
         }
