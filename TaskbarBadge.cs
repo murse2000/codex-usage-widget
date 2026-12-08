@@ -1,7 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing.Imaging;
 using System.Collections.Concurrent;
 using System.Windows.Automation;
 using Microsoft.Win32;
@@ -14,7 +13,30 @@ internal sealed class TaskbarBadge : IDisposable
     internal enum BadgeMode { Full, Compact, Values, Micro }
 
     /// <summary>작업표시줄 표의 한 칸. Label은 구간 이름, Remaining은 남은 비율, Reset은 초기화까지 남은 시간이다.</summary>
-    internal sealed record Cell(string Label, int Remaining, string Reset);
+    internal sealed record Cell(string Label, int Remaining, string Reset)
+    {
+        /// <summary>배지에 그릴 때만 쓰는 짧은 이름. 툴팁과 접근성에는 Label을 그대로 쓴다.</summary>
+        internal string ShortLabel => Label switch
+        {
+            "5시간" => "5H",
+            "주간" => "W",
+            "월간" => "M",
+            "Opus" => "O-W",
+            "Sonnet" => "S-W",
+            "Fable" => "F-W",
+            _ when Label.EndsWith("시간", StringComparison.Ordinal) => Label[..^2] + "H",
+            _ when Label.EndsWith("분", StringComparison.Ordinal) => Label[..^1] + "m",
+            _ => Label
+        };
+
+        /// <summary>배지용 짧은 남은 시간. 예: (11일 2시간) → 11d2h, (223분) → 223m.</summary>
+        internal string ShortReset => Reset.Trim('(', ')')
+            .Replace("시간", "h")
+            .Replace("분", "m")
+            .Replace("일 ", "d")
+            .Replace("일", "d")
+            .Replace(" ", string.Empty);
+    }
 
     /// <summary>서비스 한 줄. Cells는 5시간·주간·월간 순서로 고정해 줄마다 열이 맞도록 한다.</summary>
     internal sealed record Row(string Service, IReadOnlyList<Cell?> Cells);
@@ -151,7 +173,7 @@ internal sealed class TaskbarBadge : IDisposable
             current.Width = width;
             current.UpdateRoundedRegion();
         }
-        if (progress >= 1)
+        if (progress >= 1 || eased >= 0.999f)
         {
             current.FinishTransition();
             animationTimer.Stop();
@@ -203,7 +225,6 @@ internal sealed class TaskbarBadge : IDisposable
                 using var graphics = current.CreateGraphics();
                 var oldWidth = current.Width;
                 var newWidth = WidthForCurrent(graphics, current.Font, current.Dpi, current.SlotWidth);
-                current.CaptureNextFrame(newWidth);
                 current.BeginTransition(oldWidth, newWidth);
                 animationTimer.Stop();
                 animationTimer.Start();
@@ -528,14 +549,14 @@ internal sealed class TaskbarBadge : IDisposable
             {
                 var cell = row.Cells[index];
                 if (cell is null) continue;
-                if (showLabels) labelWidths[index] = Math.Max(labelWidths[index], Measure(graphics, cell.Label, font).Width);
+                if (showLabels) labelWidths[index] = Math.Max(labelWidths[index], Measure(graphics, cell.ShortLabel, font).Width);
                 valueWidths[index] = Math.Max(valueWidths[index], Measure(graphics, ValueText(cell.Remaining, stale), font).Width);
-                if (showTimes) timeWidths[index] = Math.Max(timeWidths[index], Measure(graphics, cell.Reset, font).Width);
+                if (showTimes) timeWidths[index] = Math.Max(timeWidths[index], Measure(graphics, cell.ShortReset, font).Width);
             }
         }
         var blocks = 0;
         var hasBlock = false;
-        var pillPad = Math.Max(2, (int)Math.Round(4 * scale));
+        var pillPad = Math.Max(2, (int)Math.Round(3 * scale));
         for (var index = 0; index < columns; index++)
         {
             blockWidths[index] = (showLabels ? labelWidths[index] + halfGap : 0) + valueWidths[index]
@@ -723,7 +744,6 @@ internal sealed class TaskbarBadge : IDisposable
         internal Color? CachedBackground { get; set; }
         internal float SlideProgress { get; set; } = 1f;
         internal Bitmap? TransitionFrame { get; set; }
-        internal Bitmap? TransitionNextFrame { get; set; }
         internal int TransitionOldWidth { get; set; }
         internal int TransitionNewWidth { get; set; }
         internal long TransitionStartedTicks { get; set; }
@@ -773,38 +793,23 @@ internal sealed class TaskbarBadge : IDisposable
         {
             e.Graphics.Clear(ClientRectangle.Contains(PointToClient(MousePosition)) ? FlatAppearance.MouseOverBackColor : BackColor);
             var progress = SlideProgress;
-            if (progress < 1f && TransitionFrame is { } previous)
+            if (progress < 0.5f && TransitionFrame is { } previous)
             {
-                // 두 화면이 겹치는 구간을 최소화해 글자가 이중으로 보이지 않게 한다.
-                var travel = Height * 0.06f;
-                var oldY = (int)Math.Round(travel * progress);
-                var newY = (int)Math.Round(-travel * (1f - progress));
-                var fadeOut = Math.Clamp((0.52f - progress) / 0.52f, 0f, 1f);
-                var fadeIn = Math.Clamp((progress - 0.48f) / 0.52f, 0f, 1f);
-                if (TransitionNextFrame is { } next)
-                {
-                    DrawFrame(e.Graphics, previous, oldY, fadeOut);
-                    DrawFrame(e.Graphics, next, newY, fadeIn);
-                }
-                else
-                {
-                    DrawFrame(e.Graphics, previous, oldY, fadeOut);
-                    DrawContent(e.Graphics, newY);
-                }
+                // 앞 절반: 이전 화면만 아래로 완전히 빠져나간다. 새 화면은 그리지 않는다.
+                DrawFrame(e.Graphics, previous, (int)Math.Round(progress * 2f * Height));
+                return;
+            }
+            if (progress < 1f)
+            {
+                // 뒤 절반: 새 화면만 위에서 제자리로 들어온다.
+                DrawContent(e.Graphics, (int)Math.Round((progress - 1f) * 2f * Height));
                 return;
             }
             DrawContent(e.Graphics, 0);
         }
 
-        private static void DrawFrame(Graphics graphics, Bitmap frame, int y, float alpha)
-        {
-            if (alpha <= 0.01f) return;
-            using var attributes = new ImageAttributes();
-            var matrix = new ColorMatrix { Matrix33 = Math.Clamp(alpha, 0f, 1f) };
-            attributes.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
-            graphics.DrawImage(frame, new Rectangle(0, y, frame.Width, frame.Height),
-                0, 0, frame.Width, frame.Height, GraphicsUnit.Pixel, attributes);
-        }
+        private static void DrawFrame(Graphics graphics, Bitmap frame, int y)
+            => graphics.DrawImage(frame, new Rectangle(0, y, frame.Width, frame.Height));
 
         /// <summary>현재 서비스 내용을 주어진 세로 오프셋에 그린다. 글자까지 함께 움직이도록 좌표를 직접 더한다.</summary>
         private void DrawContent(Graphics graphics, int offsetY)
@@ -866,27 +871,12 @@ internal sealed class TaskbarBadge : IDisposable
         {
             TransitionFrame?.Dispose();
             TransitionFrame = null;
-            TransitionNextFrame?.Dispose();
-            TransitionNextFrame = null;
             if (Width <= 0 || Height <= 0) return;
             var frame = new Bitmap(Width, Height);
             using var graphics = Graphics.FromImage(frame);
             graphics.Clear(BackColor);
             DrawContent(graphics, 0);
             TransitionFrame = frame;
-        }
-
-        /// <summary>전환 후 화면을 새 폭으로 미리 그려 두어 크로스페이드에 쓴다.</summary>
-        internal void CaptureNextFrame(int width)
-        {
-            TransitionNextFrame?.Dispose();
-            TransitionNextFrame = null;
-            if (width <= 0 || Height <= 0) return;
-            var frame = new Bitmap(width, Height);
-            using var graphics = Graphics.FromImage(frame);
-            graphics.Clear(BackColor);
-            DrawContent(graphics, 0);
-            TransitionNextFrame = frame;
         }
 
         internal void BeginTransition(int oldWidth, int newWidth)
@@ -898,18 +888,25 @@ internal sealed class TaskbarBadge : IDisposable
             TransitionDurationMs = TaskbarBadge.AnimationsEnabled() ? 200 : 80;
             SlideProgress = 0f;
             Width = oldWidth;
+            SetWindowAlpha(255);
             UpdateRoundedRegion();
         }
 
         internal void FinishTransition()
         {
             Width = TransitionNewWidth;
+            SetWindowAlpha(255);
             UpdateRoundedRegion();
             SlideProgress = 1f;
             TransitionFrame?.Dispose();
             TransitionFrame = null;
-            TransitionNextFrame?.Dispose();
-            TransitionNextFrame = null;
+        }
+
+        /// <summary>전환 중에는 창 전체 투명도를 낮춰 이전·새 화면이 동시에 보이지 않게 한다.</summary>
+        internal void SetWindowAlpha(byte alpha)
+        {
+            if (!IsHandleCreated) return;
+            Native.SetLayeredWindowAttributes(Handle, 0, alpha, 2);
         }
 
         internal void UpdateRoundedRegion()
@@ -928,7 +925,6 @@ internal sealed class TaskbarBadge : IDisposable
                 textFont.Dispose();
                 iconImage.Dispose();
                 TransitionFrame?.Dispose();
-                TransitionNextFrame?.Dispose();
             }
         }
 
@@ -957,11 +953,9 @@ internal sealed class TaskbarBadge : IDisposable
         private string PillText(Cell cell, TableLayout table)
         {
             var value = ValueText(cell.Remaining, Stale);
-            if (!table.ShowLabels) return table.ShowTimes ? $"{value} · {CleanReset(cell.Reset)}" : value;
-            return table.ShowTimes ? $"{cell.Label} {value} · {CleanReset(cell.Reset)}" : $"{cell.Label} {value}";
+            if (!table.ShowLabels) return table.ShowTimes ? $"{value} {cell.ShortReset}" : value;
+            return table.ShowTimes ? $"{cell.ShortLabel} {value} {cell.ShortReset}" : $"{cell.ShortLabel} {value}";
         }
-
-        private static string CleanReset(string reset) => reset.Trim('(', ')');
 
         /// <summary>서비스마다 로고 색을 달리해 작업표시줄에서도 한눈에 구분한다.</summary>
         private Color ValueColor(int remaining) => remaining < 10 ? DangerColor : remaining < 30 ? WarningColor : ForeColor;

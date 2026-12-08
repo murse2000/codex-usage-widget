@@ -113,6 +113,18 @@ internal static class TaskbarVerification
                 .Cast<object>().Select(line => (string)line.GetType().GetProperty("Text", Flags)!.GetValue(line)!).ToList();
             Check(staleMicroLines[0] == "C54% !", "Micro 모드 측정 텍스트에 stale 실패 표시 반영");
             Check(staleMicroWidth > microWidth, "Micro 모드 stale 표시를 포함한 너비 계산");
+
+            var shortLabel = CellType.GetProperty("ShortLabel", Flags)!;
+            var shortReset = CellType.GetProperty("ShortReset", Flags)!;
+            string Short(string label, string reset)
+                => (string)shortLabel.GetValue(Cell(label, 50, reset))!;
+            string Time(string reset)
+                => (string)shortReset.GetValue(Cell("5시간", 50, reset))!;
+            Check(Short("5시간", "(223분)") == "5H" && Short("주간", "(132시간)") == "W"
+                && Short("월간", "(11일 2시간)") == "M", "배지 한도 이름 축약");
+            Check(Short("Opus", "x") == "O-W" && Short("Sonnet", "x") == "S-W", "Claude 모델별 축약");
+            Check(Time("(223분)") == "223m" && Time("(132시간)") == "132h" && Time("(11일 2시간)") == "11d2h",
+                "배지 남은 시간 축약");
         }
         using var icon = new Icon("assets/Widget.ico");
         using var menu = new ContextMenuStrip();
@@ -157,12 +169,10 @@ internal static class TaskbarVerification
         Check(twoRows.Text.StartsWith("Go", StringComparison.Ordinal), "다음 서비스로 순환");
         var slide = twoRows.GetType().GetProperty("SlideProgress", Flags)!;
         var frame = twoRows.GetType().GetProperty("TransitionFrame", Flags)!;
-        var nextFrame = twoRows.GetType().GetProperty("TransitionNextFrame", Flags)!;
         var oldWidthField = twoRows.GetType().GetProperty("TransitionOldWidth", Flags)!;
         var newWidthField = twoRows.GetType().GetProperty("TransitionNewWidth", Flags)!;
         Check((float)slide.GetValue(twoRows)! < 1f, "서비스 전환 슬라이드 애니메이션 시작");
         Check(frame.GetValue(twoRows) is Bitmap, "이전 서비스 화면을 캡처해 아래로 내림");
-        Check(nextFrame.GetValue(twoRows) is Bitmap, "새 서비스 화면을 미리 캡처해 겹쳐 표시");
         var oldWidth = (int)oldWidthField.GetValue(twoRows)!;
         var newWidth = (int)newWidthField.GetValue(twoRows)!;
         Check(newWidth > oldWidth, "전환 중 배지 목표 폭 계산");
@@ -171,7 +181,7 @@ internal static class TaskbarVerification
         Check(twoRows.Width > oldWidth && twoRows.Width < newWidth, "전환 중 배지 폭이 중간값");
         Wait(() => (float)slide.GetValue(twoRows)! >= 1f);
         Check(Math.Abs((float)slide.GetValue(twoRows)! - 1f) < 0.001f, "슬라이드 애니메이션 완료");
-        Check(frame.GetValue(twoRows) is null && nextFrame.GetValue(twoRows) is null, "전환 후 이전·새 화면 정리");
+        Check(frame.GetValue(twoRows) is null, "전환 후 이전 화면 정리");
         Check(twoRows.Width == newWidth, "전환 완료 후 목표 폭 적용");
         Check(twoRows.Width > codexWidth, "한도가 많은 서비스는 배지 너비를 늘림");
         Check(twoRows.Region is { } grown && grown.IsVisible(twoRows.Width - 2, twoRows.Height / 2),
