@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing.Imaging;
@@ -727,7 +727,7 @@ internal sealed class TaskbarBadge : IDisposable
         internal int TransitionOldWidth { get; set; }
         internal int TransitionNewWidth { get; set; }
         internal long TransitionStartedTicks { get; set; }
-        internal int TransitionDurationMs { get; set; } = 240;
+        internal int TransitionDurationMs { get; set; } = 200;
         internal BadgeMode Mode { get; set; } = BadgeMode.Full;
         internal bool Stale { get; set; }
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
@@ -775,12 +775,12 @@ internal sealed class TaskbarBadge : IDisposable
             var progress = SlideProgress;
             if (progress < 1f && TransitionFrame is { } previous)
             {
-                // 낮은 배지에서 글자가 반씩 잘리지 않도록 이동은 짧게, 대신 부드럽게 페이드한다.
-                var travel = Height * 0.1f;
+                // 두 화면이 겹치는 구간을 최소화해 글자가 이중으로 보이지 않게 한다.
+                var travel = Height * 0.06f;
                 var oldY = (int)Math.Round(travel * progress);
                 var newY = (int)Math.Round(-travel * (1f - progress));
-                var fadeOut = Math.Clamp(1f - progress / 0.65f, 0f, 1f);
-                var fadeIn = Math.Clamp((progress - 0.35f) / 0.65f, 0f, 1f);
+                var fadeOut = Math.Clamp((0.52f - progress) / 0.52f, 0f, 1f);
+                var fadeIn = Math.Clamp((progress - 0.48f) / 0.52f, 0f, 1f);
                 if (TransitionNextFrame is { } next)
                 {
                     DrawFrame(e.Graphics, previous, oldY, fadeOut);
@@ -895,7 +895,7 @@ internal sealed class TaskbarBadge : IDisposable
             TransitionNewWidth = newWidth;
             TransitionStartedTicks = Stopwatch.GetTimestamp();
             // Windows의 애니메이션 줄이기 설정에서는 짧은 페이드로 대체한다.
-            TransitionDurationMs = TaskbarBadge.AnimationsEnabled() ? 240 : 80;
+            TransitionDurationMs = TaskbarBadge.AnimationsEnabled() ? 200 : 80;
             SlideProgress = 0f;
             Width = oldWidth;
             UpdateRoundedRegion();
