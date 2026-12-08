@@ -86,6 +86,25 @@ internal static class HistoryVerification
                     .SelectMany(panel => panel.Controls.Cast<Control>()).OfType<ComboBox>().Count() == 3,
                     "히스토리 범위·서비스·구간 선택");
                 Check(form.Controls.OfType<HistoryChart>().Any(), "히스토리 그래프 표시");
+                using (var logo = new Bitmap(18, 18))
+                {
+                    using (var g = Graphics.FromImage(logo))
+                    {
+                        g.Clear(Color.White);
+                        ServiceLogos.Draw(g, "Codex", new RectangleF(2, 2, 14, 14), Color.Black);
+                    }
+                    Check(CountNonWhite(logo) > 10, "OpenAI 로고 렌더링");
+                }
+                using (var logo = new Bitmap(18, 18))
+                {
+                    using (var g = Graphics.FromImage(logo))
+                    {
+                        g.Clear(Color.White);
+                        ServiceLogos.Draw(g, "Go", new RectangleF(2, 2, 14, 14), Color.Black);
+                    }
+                    Check(CountNonWhite(logo) > 10, "OpenCode 로고 렌더링");
+                    Check(logo.GetPixel(9, 9).R > 240, "OpenCode 로고 가운데 구멍 유지");
+                }
                 Check(form.Text == "사용량 기록", "히스토리 창 제목");
                 var header = form.Controls.OfType<Panel>().Single(panel => panel.Controls.OfType<Label>()
                     .Any(label => label.Text == "사용량 기록"));
@@ -134,6 +153,15 @@ internal static class HistoryVerification
         string label = "5시간", string service = "Codex", string key = "300")
         => new(new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.Zero).AddMinutes(minute).ToUnixTimeSeconds(),
             service, key, label, remaining, resetsAt);
+
+    private static int CountNonWhite(Bitmap bitmap)
+    {
+        var count = 0;
+        for (var y = 0; y < bitmap.Height; y++)
+            for (var x = 0; x < bitmap.Width; x++)
+                if (bitmap.GetPixel(x, y).ToArgb() != Color.White.ToArgb()) count++;
+        return count;
+    }
 
     private static void Check(bool condition, string name)
     {
