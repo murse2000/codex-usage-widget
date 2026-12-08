@@ -775,18 +775,20 @@ internal sealed class TaskbarBadge : IDisposable
             var progress = SlideProgress;
             if (progress < 1f && TransitionFrame is { } previous)
             {
-                // 이전 화면은 아래로 빠지며 흐려지고, 새 화면은 위에서 내려오며 나타난다.
-                var travel = Height;
+                // 낮은 배지에서 글자가 반씩 잘리지 않도록 이동은 짧게, 대신 부드럽게 페이드한다.
+                var travel = Height * 0.1f;
                 var oldY = (int)Math.Round(travel * progress);
                 var newY = (int)Math.Round(-travel * (1f - progress));
+                var fadeOut = Math.Clamp(1f - progress / 0.65f, 0f, 1f);
+                var fadeIn = Math.Clamp((progress - 0.35f) / 0.65f, 0f, 1f);
                 if (TransitionNextFrame is { } next)
                 {
-                    DrawFrame(e.Graphics, previous, oldY, 1f - progress);
-                    DrawFrame(e.Graphics, next, newY, progress);
+                    DrawFrame(e.Graphics, previous, oldY, fadeOut);
+                    DrawFrame(e.Graphics, next, newY, fadeIn);
                 }
                 else
                 {
-                    DrawFrame(e.Graphics, previous, oldY, 1f - progress);
+                    DrawFrame(e.Graphics, previous, oldY, fadeOut);
                     DrawContent(e.Graphics, newY);
                 }
                 return;
