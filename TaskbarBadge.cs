@@ -370,8 +370,16 @@ internal sealed class TaskbarBadge : IDisposable
             if (mode != BadgeMode.Micro)
                 size.Width = WidthForCurrent(graphics, button.Font, layout.Dpi, slotWidth);
             // 배지가 보이기 전에 한 번만 읽어 두고, 갱신할 때마다 색이 바뀌지 않게 한다.
+            var lightTheme = IsLightTheme();
+            if (button.CachedBackground is { } cached && (cached.GetBrightness() > 0.55f) != lightTheme)
+                button.CachedBackground = null;
             if (button.CachedBackground is null)
-                button.CachedBackground = SampleTaskbarColor(location.Value, slotWidth, size.Height, margin);
+            {
+                var sampleColor = SampleTaskbarColor(location.Value, slotWidth, size.Height, margin);
+                button.CachedBackground = sampleColor is { } value && (value.GetBrightness() > 0.55f) == lightTheme
+                    ? value
+                    : lightTheme ? Color.FromArgb(243, 243, 243) : Color.FromArgb(32, 32, 32);
+            }
             button.SetBounds(location.Value.X - layout.Bounds.X, location.Value.Y - layout.Bounds.Y, size.Width, size.Height);
             using var outline = GlassForm.RoundedRectangle(button.ClientRectangle, layout.Dpi * 8f / 96);
             var previous = button.Region;

@@ -774,23 +774,8 @@ internal sealed class UsageForm : GlassForm
                 GoBadgeCell(windows, "monthly")
             }));
         }
-        // 서비스가 하나만 남아도 한 줄에 큰 글자로 늘어나지 않도록 첫 구간과 나머지를 두 줄로 나눈다.
-        if (rows.Count != 1) return rows;
-        var only = rows[0];
-        var original = only.Cells.ToArray();
-        var populated = original.Select((cell, index) => (cell, index)).Where(item => item.cell is not null).ToArray();
-        if (populated.Length < 2) return rows;
-        var firstIndex = populated[0].index;
-        var first = new TaskbarBadge.Cell?[3];
-        var second = new TaskbarBadge.Cell?[3];
-        for (var index = 0; index < original.Length && index < 3; index++) second[index] = original[index];
-        first[firstIndex] = original[firstIndex];
-        second[firstIndex] = null;
-        return new[]
-        {
-            new TaskbarBadge.Row(only.Service, first),
-            new TaskbarBadge.Row(string.Empty, second)
-        };
+        // 새 알약 배지는 한 서비스의 모든 한도를 한 줄에 넓게 보여주므로 행을 나누지 않는다.
+        return rows;
     }
 
     private static TaskbarBadge.Cell BadgeCell(UsageWindow window)
@@ -962,8 +947,11 @@ internal sealed class UsageForm : GlassForm
             : 0;
         forecast.SetBounds(LogicalToDeviceUnits(15), summaryTop, forecastWidth, forecastHeight);
         var statusTop = hasForecast ? forecast.Bottom + LogicalToDeviceUnits(4) : summaryTop;
+        // 긴 상태 문구는 창 폭에 맞춰 줄바꿈하고, 늘어난 높이까지 창에 반영한다.
+        status.MaximumSize = new Size(forecastWidth, 0);
         status.Location = new Point(LogicalToDeviceUnits(15), statusTop);
-        ClientSize = new Size(Math.Max(width, status.Right + LogicalToDeviceUnits(15)), status.Bottom + LogicalToDeviceUnits(9));
+        var statusBottom = Math.Max(status.Bottom, statusTop + status.PreferredHeight);
+        ClientSize = new Size(width, statusBottom + LogicalToDeviceUnits(9));
         KeepOnScreen(Screen.FromControl(this));
     }
 

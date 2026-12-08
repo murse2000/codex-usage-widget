@@ -415,18 +415,20 @@ internal static class Program
 
         SetState(form, 2, 3);
         var rows = TaskbarRows(form);
-        Check(rows.Count == 2 && Service(rows[0]) == "Codex" && Service(rows[1]) == "Go", "작업표시줄에 Codex·Go 두 줄");
+        Check(rows.Count == 2 && Service(rows[0]) == "Codex" && Service(rows[1]) == "Go", "작업표시줄에 Codex·Go 두 행");
         showGo.SetValue(settings, false);
         Fit(form);
         rows = TaskbarRows(form);
-        Check(rows.Count == 2 && Service(rows[0]) == "Codex" && Service(rows[1]) == string.Empty, "Go를 끄면 Codex를 두 줄로 표시");
-        var split = (TaskbarBadge.Row)rows[1];
-        Check(split.Cells[0] is null && split.Cells[1] is not null, "두 번째 줄에서도 주간 열 위치 유지");
+        var codexOnly = (TaskbarBadge.Row)rows.Single();
+        Check(Service(codexOnly) == "Codex" && codexOnly.Cells[0] is not null && codexOnly.Cells[1] is not null,
+            "Go를 끄면 Codex의 모든 한도를 한 행에 표시");
         showGo.SetValue(settings, true);
         showCodex.SetValue(settings, false);
         Fit(form);
         rows = TaskbarRows(form);
-        Check(rows.Count == 2 && Service(rows[0]) == "Go" && Service(rows[1]) == string.Empty, "Codex를 끄면 Go를 두 줄로 표시");
+        var goOnly = (TaskbarBadge.Row)rows.Single();
+        Check(Service(goOnly) == "Go" && goOnly.Cells[0] is not null && goOnly.Cells[1] is not null
+            && goOnly.Cells[2] is not null, "Codex를 끄면 Go의 모든 한도를 한 행에 표시");
         showCodex.SetValue(settings, true);
         Fit(form);
     }
@@ -501,16 +503,16 @@ internal static class Program
         }
 
         SetGo("rolling", "monthly");
-        var split = TaskbarRows(form).Cast<TaskbarBadge.Row>().ToArray();
-        Check(split.Length == 2 && split[0].Cells[0] is not null && split[1].Cells[1] is null && split[1].Cells[2] is not null,
-            "5시간·월간만 있을 때도 월간을 세 번째 열에 표시");
+        var only = TaskbarRows(form).Cast<TaskbarBadge.Row>().Single();
+        Check(only.Cells[0] is not null && only.Cells[1] is null && only.Cells[2] is not null,
+            "5시간·월간만 있을 때도 월간을 세 번째 위치에 표시");
         SetGo("weekly", "monthly");
-        split = TaskbarRows(form).Cast<TaskbarBadge.Row>().ToArray();
-        Check(split.Length == 2 && split[0].Cells[1] is not null && split[1].Cells[1] is null && split[1].Cells[2] is not null,
-            "주간·월간만 있을 때도 주간을 두 번째 열에 표시");
+        only = TaskbarRows(form).Cast<TaskbarBadge.Row>().Single();
+        Check(only.Cells[0] is null && only.Cells[1] is not null && only.Cells[2] is not null,
+            "주간·월간만 있을 때도 주간을 두 번째 위치에 표시");
         SetGo("monthly");
         var single = TaskbarRows(form).Cast<TaskbarBadge.Row>().Single();
-        Check(single.Cells[2] is not null, "월간만 있을 때도 세 번째 열 위치 유지");
+        Check(single.Cells[2] is not null, "월간만 있을 때도 세 번째 위치 유지");
         settings.GetType().GetProperty("ShowCodex")!.SetValue(settings, true);
         SetState(form, 2, 3);
     }
