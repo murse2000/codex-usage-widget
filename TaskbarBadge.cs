@@ -491,9 +491,10 @@ internal sealed class TaskbarBadge : IDisposable
         var showTimes = mode == BadgeMode.Full;
         var serviceWidth = 0;
         var columns = 0;
+        var logoWidth = Math.Max(1, (int)Math.Round(14 * scale));
         foreach (var row in rows)
         {
-            serviceWidth = Math.Max(serviceWidth, Measure(graphics, row.Service, font).Width);
+            serviceWidth = Math.Max(serviceWidth, logoWidth);
             for (var index = 0; index < row.Cells.Count && index < Columns; index++)
                 if (row.Cells[index] is not null) columns = Math.Max(columns, index + 1);
         }
@@ -781,15 +782,20 @@ internal sealed class TaskbarBadge : IDisposable
             }
             graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2 + offsetY);
 
-            var leftFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
             var currentIndex = Math.Clamp(CurrentIndex, 0, Rows.Count - 1);
             var row = Rows[currentIndex];
             var table = MeasureTable(graphics, Font, new[] { row }, Stale, left, Dpi, Mode);
             var pillTop = (Height - table.PillHeight) / 2 + offsetY;
-            var serviceY = pillTop + Math.Max(0, (table.PillHeight - table.LineHeight) / 2);
             var pillFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
-            DrawService(graphics, row.Service, left, serviceY, table.ServiceWidth, table.LineHeight, leftFlags);
+            // 서비스 이름 글자 대신 로고로 구분한다.
+            var logoSize = Dpi * 14f / 96f;
+            var logoY = pillTop + (table.PillHeight - logoSize) / 2f;
+            var now = DateTimeOffset.Now;
+            var logoColor = row.Service == "Go" && DeepSeekPeak.IsPeak(now)
+                ? DeepSeekPeak.Rainbow(now, 0, RainbowLightness)
+                : ForeColor;
+            ServiceLogos.Draw(graphics, row.Service, new RectangleF(left, logoY, logoSize, logoSize), logoColor);
             var x = left + table.ServiceWidth + table.Gap;
             for (var block = 0; block < row.Cells.Count && block < table.BlockWidths.Length; block++)
             {
@@ -875,26 +881,6 @@ internal sealed class TaskbarBadge : IDisposable
         private Color ValueColor(int remaining) => remaining < 10 ? DangerColor : remaining < 30 ? WarningColor : ForeColor;
 
         private float RainbowLightness => BackColor.GetBrightness() < 0.5f ? 0.68f : 0.45f;
-
-        /// <summary>딥시크 피크 시간에는 Go 이름을 글자마다 다른 무지개색으로 그린다.</summary>
-        private void DrawService(Graphics graphics, string service, int x, int y, int width, int lineHeight, TextFormatFlags flags)
-        {
-            var now = DateTimeOffset.Now;
-            if (service != "Go" || !DeepSeekPeak.IsPeak(now))
-            {
-                TextRenderer.DrawText(graphics, service, Font, new Rectangle(x, y, width, lineHeight), ForeColor, flags);
-                return;
-            }
-            var cursor = x;
-            for (var index = 0; index < service.Length && cursor < x + width; index++)
-            {
-                var part = service[index].ToString();
-                var size = TextRenderer.MeasureText(graphics, part, Font, new Size(10000, 10000), TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(graphics, part, Font, new Rectangle(cursor, y, size.Width, lineHeight),
-                    DeepSeekPeak.Rainbow(now, index, RainbowLightness), flags);
-                cursor += size.Width;
-            }
-        }
 
         /// <summary>아주 좁은 표시에서도 Go 태그만 무지개로 구분한다.</summary>
         private void DrawMicroLine(Graphics graphics, MicroLine line, int x, int y, int width, int lineHeight, TextFormatFlags flags)
