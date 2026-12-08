@@ -165,7 +165,29 @@ internal sealed class HistoryChart : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        var g = e.Graphics;
+        try
+        {
+            PaintChart(e.Graphics);
+        }
+        catch (Exception error)
+        {
+            try
+            {
+                Directory.CreateDirectory(AppPaths.DataDirectory);
+                File.AppendAllText(Path.Combine(AppPaths.DataDirectory, "chart-error.log"),
+                    $"{DateTimeOffset.Now:O} {error}{Environment.NewLine}");
+            }
+            catch (Exception writeError) when (writeError is IOException or UnauthorizedAccessException) { }
+            e.Graphics.Clear(BackColor);
+            using var font = new Font("Segoe UI", 8f);
+            TextRenderer.DrawText(e.Graphics, "그래프를 표시하지 못했습니다. 기록은 그대로 보관됩니다.",
+                font, ClientRectangle, WidgetFormStyle.Muted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    private void PaintChart(Graphics g)
+    {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         var scale = Math.Max(0.9f, DeviceDpi / 96f);
@@ -238,7 +260,8 @@ internal sealed class HistoryChart : Control
 
         foreach (var (segment, points) in projected)
         {
-            var color = ColorFor(segment);            if (points.Length == 1)
+            var color = ColorFor(segment);
+            if (points.Length == 1)
             {
                 using var dot = new SolidBrush(color);
                 g.FillEllipse(dot, points[0].X - 2.6f * scale, points[0].Y - 2.6f * scale, 5.2f * scale, 5.2f * scale);
@@ -250,8 +273,7 @@ internal sealed class HistoryChart : Control
                 EndCap = LineCap.Round,
                 LineJoin = LineJoin.Round
             };
-            using var line = SmoothLine(points);
-            g.DrawPath(pen, line);
+            g.DrawLines(pen, points);
             var last = points[^1];
             using var ring = new Pen(color, Math.Max(1.5f, 1.8f * scale));
             using var center = new SolidBrush(Color.FromArgb(248, 252, 255));
