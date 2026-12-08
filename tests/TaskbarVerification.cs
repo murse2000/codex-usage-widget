@@ -297,13 +297,13 @@ internal static class TaskbarVerification
         var top = Math.Max(0, (height - pillHeight) / 2);
         var left = dpi * 40 / 96;
         var stripHeight = Math.Max(3, dpi * 4 / 96);
-        var stripY = top + pillHeight - stripHeight - Math.Max(1, dpi * 2 / 96);
+        var stripY = top + pillHeight - stripHeight;
         var rowPixels = RedPixels(image, stripY + stripHeight / 2, stripY + stripHeight / 2 + 1, left);
         var segments = rowPixels.Count == 0 ? 0
             : 1 + rowPixels.Zip(rowPixels.Skip(1), (first, second) => second - first).Count(gap => gap > 6);
-        Check(segments >= 2, "한도마다 알약형 게이지 렌더링");
+        Check(segments >= 2, "한도마다 게이지바 렌더링");
         var white = WhitePixels(image, top, top + pillHeight, left);
-        Check(white.Count > 0, "게이지 안에 한도 이름·잔여 비율·남은 시간 텍스트 렌더링");
+        Check(white.Count > 0, "게이지 위에 한도 이름·잔여 비율·남은 시간 텍스트 렌더링");
     }
 
     private static List<int> WhitePixels(Bitmap image, int top, int bottom, int left)

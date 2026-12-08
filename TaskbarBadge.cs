@@ -515,7 +515,7 @@ internal sealed class TaskbarBadge : IDisposable
         }
         var blocks = 0;
         var hasBlock = false;
-        var pillPad = Math.Max(6, (int)Math.Round(7 * scale));
+        var pillPad = Math.Max(2, (int)Math.Round(4 * scale));
         for (var index = 0; index < columns; index++)
         {
             blockWidths[index] = (showLabels ? labelWidths[index] + halfGap : 0) + valueWidths[index]
@@ -804,11 +804,11 @@ internal sealed class TaskbarBadge : IDisposable
                 if (cell is not null)
                 {
                     var pill = new RectangleF(x, pillTop, table.BlockWidths[block], table.PillHeight);
-                    DrawPillGauge(graphics, pill, cell.Remaining, row.Service);
+                    DrawPillGauge(graphics, pill, cell.Remaining);
                     var textHeight = Math.Max(1, table.PillHeight - Math.Max(6, Dpi * 8 / 96));
                     DrawPillText(graphics, PillText(cell, table),
-                        new Rectangle((int)pill.X + table.PillPad, (int)pill.Y + 1,
-                            Math.Max(1, table.BlockWidths[block] - table.PillPad * 2), textHeight),
+                        new Rectangle((int)pill.X + 1, (int)pill.Y + 1,
+                            Math.Max(1, table.BlockWidths[block] - 2), textHeight),
                         pillFlags);
                 }
                 x += table.BlockWidths[block] + table.Gap;
@@ -828,35 +828,25 @@ internal sealed class TaskbarBadge : IDisposable
             TransitionFrame = frame;
         }
 
-        /// <summary>한도 하나를 알약형 게이지로 그린다. 게이지 안에 이름·잔여 비율·남은 시간이 함께 들어간다.</summary>
-        private void DrawPillGauge(Graphics graphics, RectangleF bounds, int remaining, string service)
+        /// <summary>한도 하나를 텍스트 아래 얇은 진행 바로 그린다. 감싸는 알약 배경이나 외곽선은 쓰지 않는다.</summary>
+        private void DrawPillGauge(Graphics graphics, RectangleF bounds, int remaining)
         {
             if (bounds.Width <= 1 || bounds.Height <= 1) return;
-            var serviceColor = ServiceColor(service);
-            using var path = GlassForm.RoundedRectangle(bounds, bounds.Height / 2f);
-            using (var tint = new SolidBrush(Color.FromArgb(34, serviceColor)))
-                graphics.FillPath(tint, path);
-            using (var rim = new Pen(Color.FromArgb(90, serviceColor), 1f))
-                graphics.DrawPath(rim, path);
-
-            // 진행 표시는 알약 아래쪽 얇은 바로 두어 글자가 항상 배경 위에서 읽히게 한다.
-            var stripHeight = Math.Max(3, Dpi * 4 / 96);
-            var inset = Math.Max(4, Dpi * 5 / 96);
-            var strip = new RectangleF(bounds.X + inset, bounds.Bottom - stripHeight - Math.Max(1, Dpi * 2 / 96),
-                Math.Max(1, bounds.Width - inset * 2), stripHeight);
-            using (var track = GlassForm.RoundedRectangle(strip, stripHeight / 2f))
-            using (var trackBrush = new SolidBrush(Color.FromArgb(40, ForeColor)))
+            var barHeight = Math.Max(3, Dpi * 4 / 96);
+            var bar = new RectangleF(bounds.X, bounds.Bottom - barHeight, bounds.Width, barHeight);
+            using (var track = GlassForm.RoundedRectangle(bar, barHeight / 2f))
+            using (var trackBrush = new SolidBrush(Color.FromArgb(26, ForeColor)))
                 graphics.FillPath(trackBrush, track);
-            var filled = strip.Width * Math.Clamp(remaining, 0, 100) / 100f;
+            var filled = bar.Width * Math.Clamp(remaining, 0, 100) / 100f;
             if (filled < 1) return;
-            var fillBounds = new RectangleF(strip.X, strip.Y, Math.Max(stripHeight, filled), strip.Height);
-            using var fillPath = GlassForm.RoundedRectangle(fillBounds, stripHeight / 2f);
+            var fillBounds = new RectangleF(bar.X, bar.Y, Math.Max(barHeight, filled), bar.Height);
+            using var fillPath = GlassForm.RoundedRectangle(fillBounds, barHeight / 2f);
             var barColor = UsagePalette.ForRemaining(remaining, WarningColor, DangerColor);
             using var brush = new SolidBrush(Stale ? Color.FromArgb(150, barColor) : barColor);
             graphics.FillPath(brush, fillPath);
         }
 
-        /// <summary>알약 위쪽 영역에 이름·잔여 비율·남은 시간을 쓴다.</summary>
+        /// <summary>진행 바 위쪽에 이름·잔여 비율·남은 시간을 쓴다.</summary>
         private void DrawPillText(Graphics graphics, string text, Rectangle bounds, TextFormatFlags flags)
             => TextRenderer.DrawText(graphics, text, Font, bounds, ForeColor, flags);
 
@@ -869,15 +859,7 @@ internal sealed class TaskbarBadge : IDisposable
 
         private static string CleanReset(string reset) => reset.Trim('(', ')');
 
-        /// <summary>서비스마다 게이지바 색을 달리해 작업표시줄에서도 한눈에 구분한다.</summary>
-        private Color ServiceColor(string service) => service switch
-        {
-            "Codex" => Color.FromArgb(53, 102, 195),
-            "Claude" => Color.FromArgb(217, 119, 87),
-            "Go" => Color.FromArgb(18, 137, 105),
-            _ => ForeColor
-        };
-
+        /// <summary>서비스마다 로고 색을 달리해 작업표시줄에서도 한눈에 구분한다.</summary>
         private Color ValueColor(int remaining) => remaining < 10 ? DangerColor : remaining < 30 ? WarningColor : ForeColor;
 
         private float RainbowLightness => BackColor.GetBrightness() < 0.5f ? 0.68f : 0.45f;
