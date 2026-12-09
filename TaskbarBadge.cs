@@ -183,8 +183,11 @@ internal sealed class TaskbarBadge : IDisposable
             currentRow = FindRow(pendingService);
             transitionSwapped = true;
             ApplyText();
-            current.Width = current.TransitionNewWidth;
-            current.UpdateRoundedRegion();
+            using (new DpiContext(current.Taskbar))
+            {
+                current.Width = current.TransitionNewWidth;
+                current.UpdateRoundedRegion();
+            }
         }
 
         current.TransitionOffsetY = raw < 0.5
@@ -217,6 +220,7 @@ internal sealed class TaskbarBadge : IDisposable
         animationTimer.Stop();
         if (button is { IsDisposed: false } current)
         {
+            using var context = new DpiContext(current.Taskbar);
             current.Width = current.TransitionNewWidth;
             current.UpdateRoundedRegion();
             current.TransitionOffsetY = 0;
@@ -275,6 +279,7 @@ internal sealed class TaskbarBadge : IDisposable
             if (string.IsNullOrEmpty(rows[next].Service)) continue;
             if (button is { IsDisposed: false } current && current.SlotWidth > 0)
             {
+                using var context = new DpiContext(current.Taskbar);
                 using var graphics = current.CreateGraphics();
                 var oldWidth = current.Width;
                 var newWidth = WidthForRow(graphics, current.Font, current.Dpi, rows[next], current.SlotWidth);
@@ -397,10 +402,11 @@ internal sealed class TaskbarBadge : IDisposable
                 if (button is not null) button.Visible = false;
                 return;
             }
+            // 위치·크기·측정은 모두 작업표시줄과 같은 DPI 맥락에서 해야 배율이 달라도 어긋나지 않는다.
+            using var placementContext = new DpiContext(layout.Taskbar);
             if (button is null || button.IsDisposed || !button.IsHandleCreated || button.Taskbar != layout.Taskbar || button.Dpi != layout.Dpi)
             {
                 button?.Dispose();
-                using var context = new DpiContext(layout.Taskbar);
                 button = new BadgeButton(layout.Taskbar, layout.Dpi, icon) { ContextMenuStrip = menu };
                 button.Click += (_, _) => openWidget();
                 // 상세 툴팁을 읽는 동안에는 다음 서비스로 넘어가지 않는다.
@@ -927,16 +933,22 @@ internal sealed class TaskbarBadge : IDisposable
             TransitionDurationMs = TaskbarBadge.AnimationsEnabled() ? 200 : 80;
             SlideProgress = 0f;
             TransitionOffsetY = 0;
-            Width = oldWidth;
+            using (new DpiContext(Taskbar))
+            {
+                Width = oldWidth;
+                UpdateRoundedRegion();
+            }
             SetWindowAlpha(255);
-            UpdateRoundedRegion();
         }
 
         internal void FinishTransition()
         {
-            Width = TransitionNewWidth;
+            using (new DpiContext(Taskbar))
+            {
+                Width = TransitionNewWidth;
+                UpdateRoundedRegion();
+            }
             SetWindowAlpha(255);
-            UpdateRoundedRegion();
             SlideProgress = 1f;
             TransitionOffsetY = 0;
         }
@@ -950,6 +962,7 @@ internal sealed class TaskbarBadge : IDisposable
 
         internal void UpdateRoundedRegion()
         {
+            using var context = new DpiContext(Taskbar);
             using var outline = GlassForm.RoundedRectangle(ClientRectangle, Dpi * 8f / 96);
             var previous = Region;
             Region = new Region(outline);
