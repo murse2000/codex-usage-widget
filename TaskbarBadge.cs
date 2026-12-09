@@ -1,7 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing.Imaging;
 using System.Collections.Concurrent;
 using System.Windows.Automation;
 using Microsoft.Win32;
@@ -58,6 +57,8 @@ internal sealed class TaskbarBadge : IDisposable
         UseAnimation = true
     };
     private int currentRow;
+    private string? pendingService;
+    private bool transitionSwapped;
     private static readonly BlockingCollection<Action> StaWork = new();
     private static readonly CacheRequest LayoutCache = CreateLayoutCache();
     private bool? lightTheme;
@@ -160,13 +161,31 @@ internal sealed class TaskbarBadge : IDisposable
         if (button is not { IsDisposed: false } current)
         {
             animationTimer.Stop();
+            pendingService = null;
             return;
         }
         var elapsed = (Stopwatch.GetTimestamp() - current.TransitionStartedTicks) / (double)Stopwatch.Frequency;
-        var progress = Math.Clamp(elapsed / (current.TransitionDurationMs / 1000d), 0, 1);
-        // 부드럽게 정착하는 ease-out. 프레임 수가 아니라 경과 시간 기준이라 부하에도 속도가 일정하다.
-        var eased = 1 - Math.Pow(1 - progress, 4);
+        var raw = Math.Clamp(elapsed / (current.TransitionDurationMs / 1000d), 0, 1);
+        // 폭은 ease-out으로 부드럽게, 투명도는 시간 기준으로 삼각형 곡선을 그린다.
+        // 글자는 항상 화면에 직접 그리므로(비트맵 아님) 굵기가 바뀌지 않는다.
+        var eased = 1 - Math.Pow(1 - raw, 4);
         current.SlideProgress = (float)eased;
+
+        if (!transitionSwapped && raw >= 0.5)
+        {
+            // 가장 흐려진 순간에 내용만 교체한다. 두 화면이 동시에 보이지 않는다.
+            currentRow = FindRow(pendingService);
+            transitionSwapped = true;
+            ApplyText();
+        }
+
+        var fade = raw < 0.5 ? 1 - raw / 0.5 : (raw - 0.5) / 0.5;
+        var alpha = 0.06f + 0.94f * Math.Clamp(fade, 0f, 1f);
+        current.SetWindowAlpha((byte)Math.Round(alpha * 255));
+        current.TransitionOffsetY = raw < 0.5
+            ? (int)Math.Round(3f * (raw / 0.5))
+            : (int)Math.Round(-3f * (1 - (raw - 0.5) / 0.5));
+
         var width = (int)Math.Round(current.TransitionOldWidth
             + (current.TransitionNewWidth - current.TransitionOldWidth) * eased);
         if (width != current.Width)
@@ -174,22 +193,59 @@ internal sealed class TaskbarBadge : IDisposable
             current.Width = width;
             current.UpdateRoundedRegion();
         }
-        if (progress >= 1 || eased >= 0.999f)
+        if (raw >= 1 || eased >= 0.999f)
         {
+            if (!transitionSwapped)
+            {
+                currentRow = FindRow(pendingService);
+                transitionSwapped = true;
+                ApplyText();
+            }
+            pendingService = null;
+            transitionSwapped = false;
             current.FinishTransition();
             animationTimer.Stop();
         }
         current.Invalidate();
     }
 
+    /// <summary>진행 중인 전환을 즉시 끝내고 대기 중인 서비스로 교체한다.</summary>
+    private void FinishPendingTransitionInstantly()
+    {
+        if (pendingService is null) return;
+        currentRow = FindRow(pendingService);
+        pendingService = null;
+        transitionSwapped = false;
+        animationTimer.Stop();
+        if (button is { IsDisposed: false } current)
+        {
+            current.TransitionOffsetY = 0;
+            current.SlideProgress = 1f;
+            current.SetWindowAlpha(255);
+        }
+        ApplyText();
+    }
+
     internal void Update(IReadOnlyList<Row> value, bool? stale = null)
     {
         stateVersion++;
         if (refreshing) pendingRefresh = true;
-        var currentService = Current?.Service;
+        // 전환 중에 데이터가 바뀌면 대기 중인 서비스로 먼저 교체한 뒤 이어간다.
+        var desiredService = pendingService ?? Current?.Service;
+        var wasTransitioning = pendingService is not null;
+        pendingService = null;
+        transitionSwapped = false;
+        animationTimer.Stop();
+        if (button is { IsDisposed: false } current)
+        {
+            current.TransitionOffsetY = 0;
+            current.SlideProgress = 1f;
+            current.SetWindowAlpha(255);
+        }
         rows = value;
         empty = value.Count == 0;
-        currentRow = FindRow(currentService);
+        currentRow = FindRow(desiredService);
+        _ = wasTransitioning;
         text = BuildText(value);
         if (stale is { } isStale) this.stale = isStale;
         if (empty) button?.Hide();
@@ -214,22 +270,27 @@ internal sealed class TaskbarBadge : IDisposable
     private void Advance()
     {
         if (disposed || refreshing || ServiceCount <= 1) return;
+        FinishPendingTransitionInstantly();
         for (var step = 1; step <= rows.Count; step++)
         {
             var next = (currentRow + step) % rows.Count;
             if (string.IsNullOrEmpty(rows[next].Service)) continue;
-            button?.CaptureTransition();
-            currentRow = next;
-            ApplyText();
             if (button is { IsDisposed: false } current && current.SlotWidth > 0)
             {
                 using var graphics = current.CreateGraphics();
                 var oldWidth = current.Width;
-                var newWidth = WidthForCurrent(graphics, current.Font, current.Dpi, current.SlotWidth);
-                current.CaptureNextFrame(newWidth);
+                var newWidth = WidthForRow(graphics, current.Font, current.Dpi, rows[next], current.SlotWidth);
+                // 내용은 아직 바꾸지 않는다. 투명도가 가장 낮아지는 순간에 교체한다.
+                pendingService = rows[next].Service;
+                transitionSwapped = false;
                 current.BeginTransition(oldWidth, newWidth);
                 animationTimer.Stop();
                 animationTimer.Start();
+            }
+            else
+            {
+                currentRow = next;
+                ApplyText();
             }
             button?.Invalidate();
             return;
@@ -580,6 +641,11 @@ internal sealed class TaskbarBadge : IDisposable
     {
         if (rows.Count == 0) return maxWidth;
         var row = rows[Math.Clamp(currentRow, 0, rows.Count - 1)];
+        return WidthForRow(graphics, font, dpi, row, maxWidth);
+    }
+
+    private int WidthForRow(Graphics graphics, Font font, int dpi, Row row, int maxWidth)
+    {
         var left = dpi * 40 / 96;
         var table = MeasureTable(graphics, font, new[] { row }, stale, left, dpi, mode);
         return Math.Min(maxWidth, Math.Max(dpi * 64 / 96, table.Width));
@@ -745,8 +811,7 @@ internal sealed class TaskbarBadge : IDisposable
         internal int SlotWidth { get; set; }
         internal Color? CachedBackground { get; set; }
         internal float SlideProgress { get; set; } = 1f;
-        internal Bitmap? TransitionFrame { get; set; }
-        internal Bitmap? TransitionNextFrame { get; set; }
+        internal int TransitionOffsetY { get; set; }
         internal int TransitionOldWidth { get; set; }
         internal int TransitionNewWidth { get; set; }
         internal long TransitionStartedTicks { get; set; }
@@ -795,42 +860,9 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(ClientRectangle.Contains(PointToClient(MousePosition)) ? FlatAppearance.MouseOverBackColor : BackColor);
-            var progress = SlideProgress;
-            if (progress < 1f && TransitionFrame is { } previous)
-            {
-                // 순차 페이드: 이전 화면이 완전히 사라진 뒤에야 새 화면이 나타난다.
-                // 겹치는 구간이 없으므로 글자가 이중으로 그려져 진해지지 않는다.
-                // 이동은 3px 이내로만 주어 반으로 잘리는 글자가 없다.
-                var fadeOut = Math.Clamp(1f - progress / 0.5f, 0f, 1f);
-                var fadeIn = Math.Clamp((progress - 0.5f) / 0.5f, 0f, 1f);
-                if (fadeOut > 0f)
-                {
-                    var oldY = (int)Math.Round(3f * (1f - fadeOut));
-                    DrawFrame(e.Graphics, previous, oldY, fadeOut);
-                }
-                if (fadeIn > 0f && TransitionNextFrame is { } next)
-                {
-                    var newY = (int)Math.Round(-3f * (1f - fadeIn));
-                    DrawFrame(e.Graphics, next, newY, fadeIn);
-                }
-                return;
-            }
-            DrawContent(e.Graphics, 0);
-        }
-
-        private static void DrawFrame(Graphics graphics, Bitmap frame, int y, float alpha)
-        {
-            if (alpha <= 0.01f) return;
-            if (alpha >= 0.999f)
-            {
-                graphics.DrawImage(frame, new Rectangle(0, y, frame.Width, frame.Height));
-                return;
-            }
-            using var attributes = new ImageAttributes();
-            var matrix = new ColorMatrix { Matrix33 = Math.Clamp(alpha, 0f, 1f) };
-            attributes.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
-            graphics.DrawImage(frame, new Rectangle(0, y, frame.Width, frame.Height),
-                0, 0, frame.Width, frame.Height, GraphicsUnit.Pixel, attributes);
+            // 항상 지금 화면을 직접 그린다. 비트맵을 겹쳐 그리지 않으므로 글자 굵기가 바뀌지 않는다.
+            // 전환 중 내용 교체와 투명도는 타이머가 창 속성으로만 바꾼다.
+            DrawContent(e.Graphics, TransitionOffsetY);
         }
 
         /// <summary>현재 서비스 내용을 주어진 세로 오프셋에 그린다. 글자까지 함께 움직이도록 좌표를 직접 더한다.</summary>
@@ -888,34 +920,6 @@ internal sealed class TaskbarBadge : IDisposable
             }
         }
 
-        /// <summary>전환이 시작되기 직전 화면을 저장해 아래로 빠져나가는 동안 다시 그린다.</summary>
-        internal void CaptureTransition()
-        {
-            TransitionFrame?.Dispose();
-            TransitionFrame = null;
-            TransitionNextFrame?.Dispose();
-            TransitionNextFrame = null;
-            if (Width <= 0 || Height <= 0) return;
-            var frame = new Bitmap(Width, Height);
-            using var graphics = Graphics.FromImage(frame);
-            graphics.Clear(BackColor);
-            DrawContent(graphics, 0);
-            TransitionFrame = frame;
-        }
-
-        /// <summary>전환 후 화면을 새 폭으로 미리 그려 두고, 순차 페이드 후반부에 그린다.</summary>
-        internal void CaptureNextFrame(int width)
-        {
-            TransitionNextFrame?.Dispose();
-            TransitionNextFrame = null;
-            if (width <= 0 || Height <= 0) return;
-            var frame = new Bitmap(width, Height);
-            using var graphics = Graphics.FromImage(frame);
-            graphics.Clear(BackColor);
-            DrawContent(graphics, 0);
-            TransitionNextFrame = frame;
-        }
-
         internal void BeginTransition(int oldWidth, int newWidth)
         {
             TransitionOldWidth = oldWidth;
@@ -924,6 +928,7 @@ internal sealed class TaskbarBadge : IDisposable
             // Windows의 애니메이션 줄이기 설정에서는 짧은 페이드로 대체한다.
             TransitionDurationMs = TaskbarBadge.AnimationsEnabled() ? 200 : 80;
             SlideProgress = 0f;
+            TransitionOffsetY = 0;
             Width = oldWidth;
             SetWindowAlpha(255);
             UpdateRoundedRegion();
@@ -935,10 +940,7 @@ internal sealed class TaskbarBadge : IDisposable
             SetWindowAlpha(255);
             UpdateRoundedRegion();
             SlideProgress = 1f;
-            TransitionFrame?.Dispose();
-            TransitionFrame = null;
-            TransitionNextFrame?.Dispose();
-            TransitionNextFrame = null;
+            TransitionOffsetY = 0;
         }
 
         /// <summary>전환 중에는 창 전체 투명도를 낮춰 이전·새 화면이 동시에 보이지 않게 한다.</summary>
@@ -963,8 +965,6 @@ internal sealed class TaskbarBadge : IDisposable
             {
                 textFont.Dispose();
                 iconImage.Dispose();
-                TransitionFrame?.Dispose();
-                TransitionNextFrame?.Dispose();
             }
         }
 
