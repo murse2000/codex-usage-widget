@@ -133,13 +133,16 @@ internal static class TaskbarVerification
         VerifyRenderingColumnPositions(icon);
         var clicked = false;
         using var badge = (IDisposable)Activator.CreateInstance(Badge, Flags, null, new object[] { icon, menu, (Action)(() => clicked = true) }, null)!;
+        // 주 모니터를 덮는 전체화면 앱에 가려지지 않도록 보조 모니터가 있으면 그쪽에 배지를 둔다.
+        var testScreen = Screen.AllScreens.Skip(1).FirstOrDefault() ?? Screen.PrimaryScreen!;
+        Invoke(badge, "SetMonitor", testScreen.DeviceName);
         Invoke(badge, "Update", Rows(("Codex", new object?[] { Cell("5시간", 73, "(245분)"), Cell("주간", 54, "(59시간)"), null })));
         Invoke(badge, "Start");
         Wait(() => Button(badge) is { Visible: true } first && Math.Abs(first.Font.Size - 8.5f) < 0.01f);
         var button = Button(badge)!;
         VerifyQueryDiagnostics(badge);
         Check(ReferenceEquals(button.ContextMenuStrip, menu), "작업표시줄 버튼에 공유 메뉴 연결");
-        var probe = Badge.GetMethod("ReadLayout", Flags)!.Invoke(null, new object?[] { null })!;
+        var probe = Badge.GetMethod("ReadLayout", Flags)!.Invoke(null, new object?[] { testScreen.DeviceName })!;
         Check(!(bool)probe.GetType().GetProperty("Transient")!.GetValue(probe)!, "작업표시줄 레이아웃 조회 가능 상태");
         var layout = probe.GetType().GetProperty("Layout")!.GetValue(probe)
             ?? throw new InvalidOperationException("작업표시줄 레이아웃을 조회하지 못했습니다.");
@@ -149,7 +152,13 @@ internal static class TaskbarVerification
         Check(GetParent(button.Handle) == taskbar, "실제 Windows 작업표시줄의 자식 창으로 표시");
         Check(GetWindowRect(button.Handle, out var rect) && area.Contains(rect.Rectangle), "버튼이 작업표시줄 내부에 표시");
         Check(!obstacles.Any(item => item.IntersectsWith(rect.Rectangle)), "실제 날씨·시작·앱·트레이 아이콘과 겹침 없음");
-        Check(WindowFromPoint(new Point((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2)) == button.Handle,
+        // 마우스가 배지 위에 있으면 툴팁이 클릭 판정을 가리므로 치우고 바로 확인한다.
+        // 타이머가 배지를 재생성할 수 있어 판정 직전에 현재 핸들과 위치를 다시 읽는다.
+        SetCursorPos(5, 5);
+        button = Button(badge)!;
+        Check(GetWindowRect(button.Handle, out rect), "배지 표시 영역 다시 확인");
+        var hitPoint = new Point((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2);
+        Check(WindowFromPoint(hitPoint) == button.Handle,
             "작업표시줄 위에서 실제 클릭 가능한 위치");
         Check(button.Text == "Codex 5시간 73% (245분) · 주간 54% (59시간)", "서비스 한 줄 잔여량 표시");
         Check(Math.Abs(button.Font.Size - 8.5f) < 0.01f, "한 줄일 때도 기존 글자 크기");
@@ -176,9 +185,7 @@ internal static class TaskbarVerification
         var oldWidth = (int)oldWidthField.GetValue(twoRows)!;
         var newWidth = (int)newWidthField.GetValue(twoRows)!;
         Check(newWidth > oldWidth, "전환 중 배지 목표 폭 계산");
-        Thread.Sleep(30);
-        Application.DoEvents();
-        Check(twoRows.Width > oldWidth && twoRows.Width < newWidth, "전환 중 배지 폭이 중간값");
+        Check(twoRows.Width == oldWidth, "전반기에는 이전 너비 유지");
         Wait(() => (float)slide.GetValue(twoRows)! >= 1f);
         Check(Math.Abs((float)slide.GetValue(twoRows)! - 1f) < 0.001f, "슬라이드 애니메이션 완료");
         Check(pendingField.GetValue(badge) is null, "전환 후 대기 서비스 정리");

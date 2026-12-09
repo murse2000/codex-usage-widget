@@ -171,28 +171,24 @@ internal sealed class TaskbarBadge : IDisposable
         var eased = 1 - Math.Pow(1 - raw, 4);
         current.SlideProgress = (float)eased;
 
-        if (!transitionSwapped && raw >= 0.5)
-        {
-            // 가장 흐려진 순간에 내용만 교체한다. 두 화면이 동시에 보이지 않는다.
-            currentRow = FindRow(pendingService);
-            transitionSwapped = true;
-            ApplyText();
-        }
-
         var fade = raw < 0.5 ? 1 - raw / 0.5 : (raw - 0.5) / 0.5;
         var alpha = 0.06f + 0.94f * Math.Clamp(fade, 0f, 1f);
         current.SetWindowAlpha((byte)Math.Round(alpha * 255));
+
+        if (!transitionSwapped && raw >= 0.5)
+        {
+            // 가장 흐려진 순간에 내용과 너비를 함께 바꾼다.
+            // 너비가 보이는 동안 바뀌지 않으므로 글자가 늘어나거나 찌그러지지 않는다.
+            currentRow = FindRow(pendingService);
+            transitionSwapped = true;
+            ApplyText();
+            current.Width = current.TransitionNewWidth;
+            current.UpdateRoundedRegion();
+        }
+
         current.TransitionOffsetY = raw < 0.5
             ? (int)Math.Round(3f * (raw / 0.5))
             : (int)Math.Round(-3f * (1 - (raw - 0.5) / 0.5));
-
-        var width = (int)Math.Round(current.TransitionOldWidth
-            + (current.TransitionNewWidth - current.TransitionOldWidth) * eased);
-        if (width != current.Width)
-        {
-            current.Width = width;
-            current.UpdateRoundedRegion();
-        }
         if (raw >= 1 || eased >= 0.999f)
         {
             if (!transitionSwapped)
@@ -232,7 +228,6 @@ internal sealed class TaskbarBadge : IDisposable
         if (refreshing) pendingRefresh = true;
         // 전환 중에 데이터가 바뀌면 대기 중인 서비스로 먼저 교체한 뒤 이어간다.
         var desiredService = pendingService ?? Current?.Service;
-        var wasTransitioning = pendingService is not null;
         pendingService = null;
         transitionSwapped = false;
         animationTimer.Stop();
@@ -245,7 +240,6 @@ internal sealed class TaskbarBadge : IDisposable
         rows = value;
         empty = value.Count == 0;
         currentRow = FindRow(desiredService);
-        _ = wasTransitioning;
         text = BuildText(value);
         if (stale is { } isStale) this.stale = isStale;
         if (empty) button?.Hide();
