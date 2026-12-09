@@ -1,6 +1,7 @@
 ﻿using System.Runtime.InteropServices;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing.Imaging;
 using System.Collections.Concurrent;
 using System.Windows.Automation;
 using Microsoft.Win32;
@@ -225,6 +226,7 @@ internal sealed class TaskbarBadge : IDisposable
                 using var graphics = current.CreateGraphics();
                 var oldWidth = current.Width;
                 var newWidth = WidthForCurrent(graphics, current.Font, current.Dpi, current.SlotWidth);
+                current.CaptureNextFrame(newWidth);
                 current.BeginTransition(oldWidth, newWidth);
                 animationTimer.Stop();
                 animationTimer.Start();
@@ -744,6 +746,7 @@ internal sealed class TaskbarBadge : IDisposable
         internal Color? CachedBackground { get; set; }
         internal float SlideProgress { get; set; } = 1f;
         internal Bitmap? TransitionFrame { get; set; }
+        internal Bitmap? TransitionNextFrame { get; set; }
         internal int TransitionOldWidth { get; set; }
         internal int TransitionNewWidth { get; set; }
         internal long TransitionStartedTicks { get; set; }
@@ -793,23 +796,42 @@ internal sealed class TaskbarBadge : IDisposable
         {
             e.Graphics.Clear(ClientRectangle.Contains(PointToClient(MousePosition)) ? FlatAppearance.MouseOverBackColor : BackColor);
             var progress = SlideProgress;
-            if (progress < 0.5f && TransitionFrame is { } previous)
+            if (progress < 1f && TransitionFrame is { } previous)
             {
-                // 앞 절반: 이전 화면만 아래로 완전히 빠져나간다. 새 화면은 그리지 않는다.
-                DrawFrame(e.Graphics, previous, (int)Math.Round(progress * 2f * Height));
-                return;
-            }
-            if (progress < 1f)
-            {
-                // 뒤 절반: 새 화면만 위에서 제자리로 들어온다.
-                DrawContent(e.Graphics, (int)Math.Round((progress - 1f) * 2f * Height));
+                // 순차 페이드: 이전 화면이 완전히 사라진 뒤에야 새 화면이 나타난다.
+                // 겹치는 구간이 없으므로 글자가 이중으로 그려져 진해지지 않는다.
+                // 이동은 3px 이내로만 주어 반으로 잘리는 글자가 없다.
+                var fadeOut = Math.Clamp(1f - progress / 0.5f, 0f, 1f);
+                var fadeIn = Math.Clamp((progress - 0.5f) / 0.5f, 0f, 1f);
+                if (fadeOut > 0f)
+                {
+                    var oldY = (int)Math.Round(3f * (1f - fadeOut));
+                    DrawFrame(e.Graphics, previous, oldY, fadeOut);
+                }
+                if (fadeIn > 0f && TransitionNextFrame is { } next)
+                {
+                    var newY = (int)Math.Round(-3f * (1f - fadeIn));
+                    DrawFrame(e.Graphics, next, newY, fadeIn);
+                }
                 return;
             }
             DrawContent(e.Graphics, 0);
         }
 
-        private static void DrawFrame(Graphics graphics, Bitmap frame, int y)
-            => graphics.DrawImage(frame, new Rectangle(0, y, frame.Width, frame.Height));
+        private static void DrawFrame(Graphics graphics, Bitmap frame, int y, float alpha)
+        {
+            if (alpha <= 0.01f) return;
+            if (alpha >= 0.999f)
+            {
+                graphics.DrawImage(frame, new Rectangle(0, y, frame.Width, frame.Height));
+                return;
+            }
+            using var attributes = new ImageAttributes();
+            var matrix = new ColorMatrix { Matrix33 = Math.Clamp(alpha, 0f, 1f) };
+            attributes.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+            graphics.DrawImage(frame, new Rectangle(0, y, frame.Width, frame.Height),
+                0, 0, frame.Width, frame.Height, GraphicsUnit.Pixel, attributes);
+        }
 
         /// <summary>현재 서비스 내용을 주어진 세로 오프셋에 그린다. 글자까지 함께 움직이도록 좌표를 직접 더한다.</summary>
         private void DrawContent(Graphics graphics, int offsetY)
@@ -871,12 +893,27 @@ internal sealed class TaskbarBadge : IDisposable
         {
             TransitionFrame?.Dispose();
             TransitionFrame = null;
+            TransitionNextFrame?.Dispose();
+            TransitionNextFrame = null;
             if (Width <= 0 || Height <= 0) return;
             var frame = new Bitmap(Width, Height);
             using var graphics = Graphics.FromImage(frame);
             graphics.Clear(BackColor);
             DrawContent(graphics, 0);
             TransitionFrame = frame;
+        }
+
+        /// <summary>전환 후 화면을 새 폭으로 미리 그려 두고, 순차 페이드 후반부에 그린다.</summary>
+        internal void CaptureNextFrame(int width)
+        {
+            TransitionNextFrame?.Dispose();
+            TransitionNextFrame = null;
+            if (width <= 0 || Height <= 0) return;
+            var frame = new Bitmap(width, Height);
+            using var graphics = Graphics.FromImage(frame);
+            graphics.Clear(BackColor);
+            DrawContent(graphics, 0);
+            TransitionNextFrame = frame;
         }
 
         internal void BeginTransition(int oldWidth, int newWidth)
@@ -900,6 +937,8 @@ internal sealed class TaskbarBadge : IDisposable
             SlideProgress = 1f;
             TransitionFrame?.Dispose();
             TransitionFrame = null;
+            TransitionNextFrame?.Dispose();
+            TransitionNextFrame = null;
         }
 
         /// <summary>전환 중에는 창 전체 투명도를 낮춰 이전·새 화면이 동시에 보이지 않게 한다.</summary>
@@ -925,6 +964,7 @@ internal sealed class TaskbarBadge : IDisposable
                 textFont.Dispose();
                 iconImage.Dispose();
                 TransitionFrame?.Dispose();
+                TransitionNextFrame?.Dispose();
             }
         }
 
