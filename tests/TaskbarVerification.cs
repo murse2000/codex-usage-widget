@@ -175,6 +175,8 @@ internal static class TaskbarVerification
         Wait(() => !Refreshing(badge));
         var codexWidth = twoRows.Width;
         Invoke(badge, "Advance");
+        var animationTimer = (System.Windows.Forms.Timer)Badge.GetField("animationTimer", Flags)!.GetValue(badge)!;
+        animationTimer.Stop();
         var slide = twoRows.GetType().GetProperty("SlideProgress", Flags)!;
         var pendingField = Badge.GetField("pendingService", Flags)!;
         var oldWidthField = twoRows.GetType().GetProperty("TransitionOldWidth", Flags)!;
@@ -186,6 +188,20 @@ internal static class TaskbarVerification
         var newWidth = (int)newWidthField.GetValue(twoRows)!;
         Check(newWidth > oldWidth, "전환 중 배지 목표 폭 계산");
         Check(twoRows.Width == oldWidth, "전반기에는 이전 너비 유지");
+        // 지속 시간을 길게 잡고 시작점을 고정해 벽시계에 흔들리지 않게 전·후반기를 나눠 검증한다.
+        var startedTicks = twoRows.GetType().GetProperty("TransitionStartedTicks", Flags)!;
+        twoRows.GetType().GetProperty("TransitionDurationMs", Flags)!.SetValue(twoRows, 100000);
+        startedTicks.SetValue(twoRows,
+            System.Diagnostics.Stopwatch.GetTimestamp() - System.Diagnostics.Stopwatch.Frequency * 25);
+        Invoke(badge, "StepAnimation");
+        Check(twoRows.Text.StartsWith("Codex", StringComparison.Ordinal), "전환 전반기에는 이전 서비스 유지");
+        startedTicks.SetValue(twoRows,
+            System.Diagnostics.Stopwatch.GetTimestamp() - System.Diagnostics.Stopwatch.Frequency * 75);
+        Invoke(badge, "StepAnimation");
+        Check(twoRows.Text.StartsWith("Go", StringComparison.Ordinal), "전환 후반기에는 새 서비스 유지");
+        startedTicks.SetValue(twoRows,
+            System.Diagnostics.Stopwatch.GetTimestamp() - System.Diagnostics.Stopwatch.Frequency * 110);
+        Invoke(badge, "StepAnimation");
         Wait(() => (float)slide.GetValue(twoRows)! >= 1f);
         Check(Math.Abs((float)slide.GetValue(twoRows)! - 1f) < 0.001f, "슬라이드 애니메이션 완료");
         Check(pendingField.GetValue(badge) is null, "전환 후 대기 서비스 정리");

@@ -166,7 +166,7 @@ internal sealed class TaskbarBadge : IDisposable
         }
         var elapsed = (Stopwatch.GetTimestamp() - current.TransitionStartedTicks) / (double)Stopwatch.Frequency;
         var raw = Math.Clamp(elapsed / (current.TransitionDurationMs / 1000d), 0, 1);
-        // 폭은 ease-out으로 부드럽게, 투명도는 시간 기준으로 삼각형 곡선을 그린다.
+        // 투명도는 시간 기준으로 삼각형 곡선을 그리고, 너비는 보이지 않는 순간에만 바꾼다.
         // 글자는 항상 화면에 직접 그리므로(비트맵 아님) 굵기가 바뀌지 않는다.
         var eased = 1 - Math.Pow(1 - raw, 4);
         current.SlideProgress = (float)eased;
@@ -177,8 +177,9 @@ internal sealed class TaskbarBadge : IDisposable
 
         if (!transitionSwapped && raw >= 0.5)
         {
-            // 가장 흐려진 순간에 내용과 너비를 함께 바꾼다.
+            // 교체 순간에는 창을 거의 보이지 않게 한 뒤 내용과 너비를 함께 바꾼다.
             // 너비가 보이는 동안 바뀌지 않으므로 글자가 늘어나거나 찌그러지지 않는다.
+            current.SetWindowAlpha(15);
             currentRow = FindRow(pendingService);
             transitionSwapped = true;
             ApplyText();
@@ -189,7 +190,8 @@ internal sealed class TaskbarBadge : IDisposable
         current.TransitionOffsetY = raw < 0.5
             ? (int)Math.Round(3f * (raw / 0.5))
             : (int)Math.Round(-3f * (1 - (raw - 0.5) / 0.5));
-        if (raw >= 1 || eased >= 0.999f)
+        // ease-out 값으로 끝내면 투명도가 66%인데도 갑자기 100%가 되어 글자가 진해 보인다.
+        if (raw >= 1)
         {
             if (!transitionSwapped)
             {
@@ -215,6 +217,8 @@ internal sealed class TaskbarBadge : IDisposable
         animationTimer.Stop();
         if (button is { IsDisposed: false } current)
         {
+            current.Width = current.TransitionNewWidth;
+            current.UpdateRoundedRegion();
             current.TransitionOffsetY = 0;
             current.SlideProgress = 1f;
             current.SetWindowAlpha(255);
