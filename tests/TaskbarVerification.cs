@@ -152,6 +152,12 @@ internal static class TaskbarVerification
         Check(GetParent(button.Handle) == taskbar, "실제 Windows 작업표시줄의 자식 창으로 표시");
         Check(GetWindowRect(button.Handle, out var rect) && area.Contains(rect.Rectangle), "버튼이 작업표시줄 내부에 표시");
         Check(!obstacles.Any(item => item.IntersectsWith(rect.Rectangle)), "실제 날씨·시작·앱·트레이 아이콘과 겹침 없음");
+        var sampledColor = (Color?)Badge.GetMethod("SampleTaskbarColor", Flags)!
+            .Invoke(null, new object[] { new Point(area.Left + 8, area.Top + 8), 120, 24, 4 });
+        Check(sampledColor is null
+            || Math.Max(sampledColor.Value.R, Math.Max(sampledColor.Value.G, sampledColor.Value.B))
+                - Math.Min(sampledColor.Value.R, Math.Min(sampledColor.Value.G, sampledColor.Value.B)) <= 70,
+            "작업표시줄 샘플 색상 채도 제한");
         // 마우스가 배지 위에 있으면 툴팁이 클릭 판정을 가리므로 치우고 바로 확인한다.
         // 타이머가 배지를 재생성할 수 있어 판정 직전에 현재 핸들과 위치를 다시 읽는다.
         SetCursorPos(5, 5);

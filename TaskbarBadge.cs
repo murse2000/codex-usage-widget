@@ -518,29 +518,38 @@ internal sealed class TaskbarBadge : IDisposable
         if (button is { IsDisposed: false }) button.Invalidate();
     }
 
-    /// <summary>배지 오른쪽 여유 공간의 여러 지점에서 작업표시줄 색을 읽어 중간값을 쓴다.</summary>
+    /// <summary>
+    /// 배지가 들어갈 구간을 넓게 읽어 중간값으로 작업표시줄 색을 정한다.
+    /// 채도가 높은 픽셀(이웃 아이콘, 게이지 바 등)은 빼므로 배경색이 엉뚱하게 물들지 않는다.
+    /// </summary>
     private static Color? SampleTaskbarColor(Point location, int width, int height, int margin)
     {
-        var colors = new List<Color>(6);
+        var colors = new List<Color>();
         try
         {
-            var x0 = location.X + width + 1;
-            var x1 = location.X + width + Math.Max(1, margin / 2);
             var center = location.Y + Math.Max(1, height / 2);
+            var step = Math.Max(2, width / 24);
             using var bitmap = new Bitmap(1, 1);
             using var graphics = Graphics.FromImage(bitmap);
-            foreach (var x in new[] { x0, x1 })
+            for (var x = location.X + 2; x < location.X + Math.Max(3, width - 1); x += step)
+            {
                 foreach (var y in new[] { center - 4, center, center + 4 })
                 {
                     graphics.CopyFromScreen(x, y, 0, 0, new Size(1, 1));
-                    colors.Add(bitmap.GetPixel(0, 0));
+                    var pixel = bitmap.GetPixel(0, 0);
+                    if (Math.Max(pixel.R, Math.Max(pixel.G, pixel.B)) - Math.Min(pixel.R, Math.Min(pixel.G, pixel.B)) <= 70)
+                        colors.Add(pixel);
                 }
+            }
         }
         catch (Exception error) when (error is ExternalException or ArgumentException or InvalidOperationException or Win32Exception)
         {
-            return colors.Count == 0 ? null : Median(colors);
+            return colors.Count < 3 ? null : Median(colors);
         }
-        return colors.Count == 0 ? null : Median(colors);
+        if (colors.Count < 3) return null;
+        var median = Median(colors);
+        var saturation = Math.Max(median.R, Math.Max(median.G, median.B)) - Math.Min(median.R, Math.Min(median.G, median.B));
+        return saturation <= 70 ? median : null;
     }
 
     private static Color Median(List<Color> colors)
