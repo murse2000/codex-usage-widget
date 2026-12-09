@@ -1067,6 +1067,51 @@ internal sealed class UsageForm : GlassForm
         throw new TimeoutException("Codex app-server 응답 시간이 초과됐습니다.");
     }
 
+    /// <summary>서비스를 실제로 표시할 수 있는지 확인한다. CLI가 없거나 Go 키가 없으면 선택할 수 없다.</summary>
+    private (bool Codex, bool Claude, bool Go) ServiceAvailability()
+        => (IsCodexCliInstalled(), IsClaudeCliInstalled(), !string.IsNullOrWhiteSpace(goApiKey));
+
+    private static bool IsCodexCliInstalled()
+    {
+        try
+        {
+            _ = FindCodexExecutable();
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsClaudeCliInstalled()
+    {
+        static bool ExistsIn(string? directory)
+            => !string.IsNullOrWhiteSpace(directory)
+                && (File.Exists(Path.Combine(directory.Trim('"'), "claude.exe"))
+                    || File.Exists(Path.Combine(directory.Trim('"'), "claude.cmd"))
+                    || File.Exists(Path.Combine(directory.Trim('"'), "claude")));
+
+        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+            if (ExistsIn(directory)) return true;
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return ExistsIn(Path.Combine(home, ".local", "bin"))
+            || ExistsIn(Path.Combine(appData, "npm"))
+            || ExistsIn(Path.Combine(localAppData, "Programs", "claude"));
+    }
+
+    private void RefreshOpenPickerAvailability()
+    {
+        if (OwnedForms.OfType<OpacityPicker>().FirstOrDefault(picker => !picker.IsDisposed) is { } picker)
+        {
+            var availability = ServiceAvailability();
+            picker.RefreshServiceAvailability(availability.Codex, availability.Claude, availability.Go);
+        }
+    }
+
     private static string FindCodexExecutable()
     {
         foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
@@ -1101,6 +1146,18 @@ internal sealed class UsageForm : GlassForm
         return evaluation.Threshold;
     }
 
+    /// <summary>설치되지 않은 서비스와 키가 없는 Go는 표시 서비스에서 고를 수 없게 한다.</summary>
+    private void RefreshServiceMenuAvailability(ToolStripMenuItem codexItem, ToolStripMenuItem claudeItem, ToolStripMenuItem goItem)
+    {
+        var availability = ServiceAvailability();
+        codexItem.Enabled = availability.Codex;
+        codexItem.Text = availability.Codex ? "Codex" : "Codex (CLI 설치 필요)";
+        claudeItem.Enabled = availability.Claude;
+        claudeItem.Text = availability.Claude ? "Claude" : "Claude (CLI 설치 필요)";
+        goItem.Enabled = availability.Go;
+        goItem.Text = availability.Go ? "OpenCode Go" : "OpenCode Go (API 키 필요)";
+    }
+
     private void BuildTrayMenu()
     {
         var menu = new ContextMenuStrip();
@@ -1118,6 +1175,7 @@ internal sealed class UsageForm : GlassForm
         claudeItem.CheckedChanged += (_, _) => SetService(claude: claudeItem.Checked);
         var goItem = new ToolStripMenuItem("OpenCode Go") { CheckOnClick = true, Checked = settings.ShowOpenCodeGo };
         goItem.CheckedChanged += (_, _) => SetService(go: goItem.Checked);
+        RefreshServiceMenuAvailability(codexItem, claudeItem, goItem);
         services.DropDownItems.Add(codexItem);
         services.DropDownItems.Add(claudeItem);
         services.DropDownItems.Add(goItem);
@@ -1160,6 +1218,7 @@ internal sealed class UsageForm : GlassForm
         menu.Opening += (_, _) =>
         {
             toggle.Text = Visible ? "위젯 숨기기" : "위젯 보이기";
+            RefreshServiceMenuAvailability(codexItem, claudeItem, goItem);
             if (codexItem.Checked != settings.ShowCodex) codexItem.Checked = settings.ShowCodex;
             if (claudeItem.Checked != settings.ShowClaude) claudeItem.Checked = settings.ShowClaude;
             if (goItem.Checked != settings.ShowOpenCodeGo) goItem.Checked = settings.ShowOpenCodeGo;
@@ -1389,6 +1448,7 @@ internal sealed class UsageForm : GlassForm
         FitUsageLayout();
         UpdateTrayText();
         taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
+        RefreshOpenPickerAvailability();
         return null;
     }
 
@@ -1422,6 +1482,7 @@ internal sealed class UsageForm : GlassForm
         FitUsageLayout();
         UpdateTrayText();
         taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
+        RefreshOpenPickerAvailability();
         return null;
     }
 
@@ -1484,10 +1545,12 @@ internal sealed class UsageForm : GlassForm
         if (OwnedForms.OfType<OpacityPicker>().FirstOrDefault(picker => !picker.IsDisposed) is { } existing)
         {
             // 이미 설정 창이 열려 있으면 새로 만들지 않고 앞으로 가져온다.
+            RefreshOpenPickerAvailability();
             existing.BringToFront();
             existing.Activate();
             return;
         }
+        var availability = ServiceAvailability();
         var picker = new OpacityPicker(Opacity, value => { Opacity = value; SavePosition(); }, IsStartupEnabled(), SetStartupEnabled,
             TopMost, value =>
             {
@@ -1498,7 +1561,8 @@ internal sealed class UsageForm : GlassForm
             settings.ShowCodex, value => SetService(codex: value),
             settings.ShowOpenCodeGo, value => SetService(go: value),
             SaveGoKeyAsync, ClearGoKey, GoKeyStatusText(),
-            settings.ShowClaude, value => SetService(claude: value));
+            settings.ShowClaude, value => SetService(claude: value),
+            availability.Codex, availability.Claude, availability.Go);
         var area = Screen.FromControl(this).WorkingArea;
         var x = Math.Min(Right - picker.Width, area.Right - picker.Width - 8);
         var y = Bottom + 6;
@@ -1544,6 +1608,7 @@ internal sealed class UsageForm : GlassForm
         private readonly CheckBox startupCheck = new();
         private readonly CheckBox topMostCheck = new();
         private readonly CheckBox codexCheck = new();
+        private readonly CheckBox claudeCheck = new();
         private readonly CheckBox goCheck = new();
         private readonly TextBox keyBox = new();
         private readonly Label keyStatusLabel = new();
@@ -1551,7 +1616,8 @@ internal sealed class UsageForm : GlassForm
         public OpacityPicker(double current, Action<double> onChange, bool startupEnabled, Action<bool> onStartupChange,
             bool alwaysOnTop, Action<bool> onTopMostChange, bool codexEnabled, Action<bool> onCodexChange,
             bool goEnabled, Action<bool> onGoChange, Func<string, Task<string?>> onSaveKey, Func<string?> onClearKey, string keyStatusText,
-            bool claudeEnabled = false, Action<bool>? onClaudeChange = null)
+            bool claudeEnabled = false, Action<bool>? onClaudeChange = null,
+            bool codexAvailable = true, bool claudeAvailable = true, bool goAvailable = true)
         {
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96, 96);
@@ -1661,7 +1727,7 @@ internal sealed class UsageForm : GlassForm
             codexCheck.CheckedChanged += (_, _) => onCodexChange(codexCheck.Checked);
             layout.Controls.Add(codexCheck);
 
-            var claudeCheck = new CheckBox { Text = "Claude" };
+            claudeCheck.Text = "Claude";
             StyleCheck(claudeCheck, claudeEnabled);
             if (onClaudeChange is not null) claudeCheck.CheckedChanged += (_, _) => onClaudeChange(claudeCheck.Checked);
             layout.Controls.Add(claudeCheck);
@@ -1671,6 +1737,7 @@ internal sealed class UsageForm : GlassForm
             goCheck.Margin = new Padding(0, 0, 0, 12);
             goCheck.CheckedChanged += (_, _) => onGoChange(goCheck.Checked);
             layout.Controls.Add(goCheck);
+            RefreshServiceAvailability(codexAvailable, claudeAvailable, goAvailable);
 
             var keyLabel = new Label { Text = "OpenCode Go API 키", Font = new Font("Segoe UI", 8, FontStyle.Bold), ForeColor = Muted,
                 AutoSize = true, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 4) };
@@ -1737,6 +1804,17 @@ internal sealed class UsageForm : GlassForm
                 }
             };
             ResumeLayout(true);
+        }
+
+        /// <summary>CLI가 없거나 Go 키가 없으면 해당 서비스를 고를 수 없게 하고 이유를 붙인다.</summary>
+        internal void RefreshServiceAvailability(bool codexAvailable, bool claudeAvailable, bool goAvailable)
+        {
+            codexCheck.Enabled = codexAvailable;
+            codexCheck.Text = codexAvailable ? "Codex" : "Codex (CLI 설치 필요)";
+            claudeCheck.Enabled = claudeAvailable;
+            claudeCheck.Text = claudeAvailable ? "Claude" : "Claude (CLI 설치 필요)";
+            goCheck.Enabled = goAvailable;
+            goCheck.Text = goAvailable ? "OpenCode Go" : "OpenCode Go (API 키 필요)";
         }
 
         private static void StyleCheck(CheckBox check, bool value)

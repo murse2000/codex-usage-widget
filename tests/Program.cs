@@ -116,6 +116,7 @@ internal static class Program
             CheckBadgeTime();
             CheckUsagePalette();
             CheckTrayIcon(form);
+            CheckServiceAvailability(form);
             CheckForecastLayout(form);
             CheckForecastIntegration(form);
             CheckWindowDragBehavior();
@@ -585,6 +586,65 @@ internal static class Program
         }
     }
 
+    private static void CheckServiceAvailability(Form form)
+    {
+        var availability = FormType.GetMethod("ServiceAvailability", Private)!.Invoke(form, null)!;
+        bool Item(int index) => (bool)availability.GetType().GetField($"Item{index}")!.GetValue(availability)!;
+        var codexAvailable = Item(1);
+        var claudeAvailable = Item(2);
+        var goAvailable = Item(3);
+
+        var services = form.ContextMenuStrip!.Items.OfType<ToolStripMenuItem>()
+            .Single(item => item.Text == "표시 서비스");
+        var items = services.DropDownItems.OfType<ToolStripMenuItem>().ToArray();
+        Check(items[0].Enabled == codexAvailable
+            && items[0].Text == (codexAvailable ? "Codex" : "Codex (CLI 설치 필요)"), "트레이 Codex 메뉴 설치 여부 반영");
+        Check(items[1].Enabled == claudeAvailable
+            && items[1].Text == (claudeAvailable ? "Claude" : "Claude (CLI 설치 필요)"), "트레이 Claude 메뉴 설치 여부 반영");
+        Check(items[2].Enabled == goAvailable
+            && items[2].Text == (goAvailable ? "OpenCode Go" : "OpenCode Go (API 키 필요)"), "트레이 Go 메뉴 API 키 여부 반영");
+
+        var pickerType = FormType.GetNestedType("OpacityPicker", BindingFlags.NonPublic)!;
+        object[] PickerArgs(bool available) => new object[]
+        {
+            0.8, (Action<double>)(_ => { }), false, (Action<bool>)(_ => { }),
+            true, (Action<bool>)(_ => { }),
+            true, (Action<bool>)(_ => { }),
+            true, (Action<bool>)(_ => { }),
+            (Func<string, Task<string?>>)(_ => Task.FromResult<string?>(null)),
+            (Func<string?>)(() => null),
+            "상태",
+            true, (Action<bool>)(_ => { }),
+            available, available, available
+        };
+
+        using (var picker = (Form)Activator.CreateInstance(pickerType, PickerArgs(false))!)
+        {
+            picker.Show(form);
+            Application.DoEvents();
+            var layout = picker.Controls.OfType<FlowLayoutPanel>().Single();
+            var codex = layout.Controls.OfType<CheckBox>().Single(check => check.Text.StartsWith("Codex", StringComparison.Ordinal));
+            var claude = layout.Controls.OfType<CheckBox>().Single(check => check.Text.StartsWith("Claude", StringComparison.Ordinal));
+            var go = layout.Controls.OfType<CheckBox>().Single(check => check.Text.StartsWith("OpenCode Go", StringComparison.Ordinal));
+            Check(!codex.Enabled && codex.Text.Contains("CLI 설치 필요", StringComparison.Ordinal), "설정 Codex CLI 없을 때 비활성화");
+            Check(!claude.Enabled && claude.Text.Contains("CLI 설치 필요", StringComparison.Ordinal), "설정 Claude CLI 없을 때 비활성화");
+            Check(!go.Enabled && go.Text.Contains("API 키 필요", StringComparison.Ordinal), "설정 Go 키 없을 때 비활성화");
+            picker.Close();
+        }
+
+        using (var picker = (Form)Activator.CreateInstance(pickerType, PickerArgs(true))!)
+        {
+            picker.Show(form);
+            Application.DoEvents();
+            var layout = picker.Controls.OfType<FlowLayoutPanel>().Single();
+            var codex = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "Codex");
+            var claude = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "Claude");
+            var go = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "OpenCode Go");
+            Check(codex.Enabled && claude.Enabled && go.Enabled, "설치·키가 있으면 서비스 선택 가능");
+            picker.Close();
+        }
+    }
+
     private static void CheckPicker(Form owner, int dpi)
     {
         var type = FormType.GetNestedType("OpacityPicker", BindingFlags.NonPublic)!;
@@ -605,7 +665,8 @@ internal static class Program
                 (Func<string, Task<string?>>)(_ => Task.FromResult<string?>(null)),
                 (Func<string?>)(() => { cleared = true; return null; }),
                 "키 없음 · OpenCode Go 숨김",
-                true, (Action<bool>)(value => claudeEnabled = value)
+                true, (Action<bool>)(value => claudeEnabled = value),
+                true, true, true
             })!;
             picker.Location = new Point(owner.Left, owner.Top);
             picker.Show(owner);
