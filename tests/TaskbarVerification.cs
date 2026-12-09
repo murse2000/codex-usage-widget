@@ -618,6 +618,10 @@ internal static class TaskbarVerification
         var deadline = DateTime.UtcNow.AddSeconds(1);
         while (WindowFromPoint(screen) != window && DateTime.UtcNow < deadline)
         {
+            // 전체화면 앱이 작업표시줄을 덮고 있으면 소유 창(작업표시줄/폼)을 앞으로 가져온다.
+            var owner = GetParent(window);
+            if (owner != IntPtr.Zero)
+                SetWindowPos(owner, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
             Application.DoEvents();
             Thread.Sleep(20);
         }
@@ -701,4 +705,5 @@ internal static class TaskbarVerification
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string? title);
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 }
