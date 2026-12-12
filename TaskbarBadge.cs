@@ -164,6 +164,21 @@ internal sealed class TaskbarBadge : IDisposable
             pendingService = null;
             return;
         }
+        try
+        {
+            StepAnimationCore(current);
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException or ArgumentException)
+        {
+            // 핸들이 사라진 배지는 다음 갱신에서 다시 만든다.
+            animationTimer.Stop();
+            pendingService = null;
+            transitionSwapped = false;
+        }
+    }
+
+    private void StepAnimationCore(BadgeButton current)
+    {
         var elapsed = (Stopwatch.GetTimestamp() - current.TransitionStartedTicks) / (double)Stopwatch.Frequency;
         var raw = Math.Clamp(elapsed / (current.TransitionDurationMs / 1000d), 0, 1);
         // 투명도는 시간 기준으로 삼각형 곡선을 그리고, 너비는 보이지 않는 순간에만 바꾼다.
@@ -220,9 +235,12 @@ internal sealed class TaskbarBadge : IDisposable
         animationTimer.Stop();
         if (button is { IsDisposed: false } current)
         {
-            using var context = new DpiContext(current.Taskbar);
-            current.Width = current.TransitionNewWidth;
-            current.UpdateRoundedRegion();
+            if (current.IsHandleCreated && Native.IsWindow(current.Taskbar))
+            {
+                using var context = new DpiContext(current.Taskbar);
+                current.Width = current.TransitionNewWidth;
+                current.UpdateRoundedRegion();
+            }
             current.TransitionOffsetY = 0;
             current.SlideProgress = 1f;
             current.SetWindowAlpha(255);
@@ -277,18 +295,31 @@ internal sealed class TaskbarBadge : IDisposable
         {
             var next = (currentRow + step) % rows.Count;
             if (string.IsNullOrEmpty(rows[next].Service)) continue;
-            if (button is { IsDisposed: false } current && current.SlotWidth > 0)
+            if (button is { IsDisposed: false } current && current.SlotWidth > 0
+                && current.IsHandleCreated && Native.IsWindow(current.Taskbar))
             {
-                using var context = new DpiContext(current.Taskbar);
-                using var graphics = current.CreateGraphics();
-                var oldWidth = current.Width;
-                var newWidth = WidthForRow(graphics, current.Font, current.Dpi, rows[next], current.SlotWidth);
-                // 내용은 아직 바꾸지 않는다. 투명도가 가장 낮아지는 순간에 교체한다.
-                pendingService = rows[next].Service;
-                transitionSwapped = false;
-                current.BeginTransition(oldWidth, newWidth);
-                animationTimer.Stop();
-                animationTimer.Start();
+                try
+                {
+                    using var context = new DpiContext(current.Taskbar);
+                    using var graphics = current.CreateGraphics();
+                    var oldWidth = current.Width;
+                    var newWidth = WidthForRow(graphics, current.Font, current.Dpi, rows[next], current.SlotWidth);
+                    // 내용은 아직 바꾸지 않는다. 투명도가 가장 낮아지는 순간에 교체한다.
+                    pendingService = rows[next].Service;
+                    transitionSwapped = false;
+                    current.BeginTransition(oldWidth, newWidth);
+                    animationTimer.Stop();
+                    animationTimer.Start();
+                }
+                catch (Exception error) when (error is Win32Exception or InvalidOperationException or ArgumentException)
+                {
+                    // 탐색기 재시작 등으로 핸들이 사라졌으면 그래픽 없이 즉시 교체한다.
+                    animationTimer.Stop();
+                    pendingService = null;
+                    transitionSwapped = false;
+                    currentRow = next;
+                    ApplyText();
+                }
             }
             else
             {

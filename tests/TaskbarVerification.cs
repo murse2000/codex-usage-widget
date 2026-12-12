@@ -288,6 +288,32 @@ internal static class TaskbarVerification
         Wait(() => Button(badge) is { IsDisposed: false, Visible: true } replacement && !ReferenceEquals(replacement, button));
         Check(Button(badge)!.Text == "Codex 5시간 73% (245분) · 주간 54% (59시간)", "표시 창 재생성 시 잔여량 유지");
         Check(ReferenceEquals(Button(badge)!.ContextMenuStrip, menu), "표시 창 재생성 시 공유 메뉴 유지");
+
+        // 작업표시줄 핸들이 사라진 배지여도 Advance가 예외 없이 다음 서비스로 넘어가야 한다.
+        Invoke(badge, "Update", Rows(
+            ("Codex", new object?[] { Cell("5시간", 73, "(245분)"), Cell("주간", 54, "(59시간)"), null }),
+            ("Go", new object?[] { Cell("5시간", 98, "(142분)"), Cell("주간", 100, "(155시간)"), Cell("월간", 27, "(10일 19시간)") })));
+        Wait(() => Button(badge) is { IsDisposed: false, Visible: true } current
+            && current.Text.StartsWith("Codex", StringComparison.Ordinal));
+        Wait(() => !Refreshing(badge));
+        var originalButton = Button(badge)!;
+        var badgeButtonType = Badge.GetNestedType("BadgeButton", Flags)!;
+        var orphan = (Button)Activator.CreateInstance(badgeButtonType, Flags, null,
+            new object[] { new IntPtr(999999), 96, icon }, null)!;
+        try
+        {
+            orphan.GetType().GetProperty("SlotWidth", Flags)!.SetValue(orphan, 120);
+            Badge.GetField("button", Flags)!.SetValue(badge, orphan);
+            Invoke(badge, "Advance");
+            Check(orphan.Text.StartsWith("Go", StringComparison.Ordinal), "핸들 없는 배지도 예외 없이 다음 서비스로 교체");
+            Check(Badge.GetField("pendingService", Flags)!.GetValue(badge) is null, "핸들 없는 배지의 전환 대기 정리");
+        }
+        finally
+        {
+            Badge.GetField("button", Flags)!.SetValue(badge, originalButton);
+            orphan.Dispose();
+        }
+
         Invoke(badge, "Update", Rows());
         Wait(() => Button(badge) is { IsDisposed: false, Visible: false });
         Check(Button(badge) is { Visible: false }, "표시할 서비스가 없으면 배지 숨김");
