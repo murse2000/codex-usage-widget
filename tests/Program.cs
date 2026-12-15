@@ -231,9 +231,15 @@ internal static class Program
     private static void CheckBadgeTime()
     {
         var method = FormType.GetMethod("BadgeResetText", Private)!;
-        Check((string)method.Invoke(null, new object[] { 10080, TimeSpan.FromHours(59.5) })! == "(59시간)", "주간 초기화는 시간 단위 표시");
-        Check((string)method.Invoke(null, new object[] { 300, TimeSpan.FromMinutes(245) })! == "(245분)", "5시간 초기화는 분 단위 표시");
-        Check((string)method.Invoke(null, new object[] { 0, TimeSpan.FromHours(10 * 24 + 19) })! == "(10일 19시간)", "월간 초기화는 일·시간 표시");
+        string Reset(int window, TimeSpan left) => (string)method.Invoke(null, new object[] { window, left })!;
+        Check(Reset(10080, TimeSpan.FromHours(59.5)) == "(2일 11시간)", "주간 초기화는 24시간이 넘으면 일·시간 표시");
+        Check(Reset(10080, TimeSpan.FromHours(20)) == "(20시간)", "주간 초기화는 24시간 미만이면 시간 표시");
+        Check(Reset(10080, TimeSpan.FromHours(24)) == "(1일 0시간)", "24시간은 하루로 변환");
+        Check(Reset(300, TimeSpan.FromMinutes(245)) == "(4시간 5분)", "5시간 초기화는 60분이 넘으면 시간·분 표시");
+        Check(Reset(300, TimeSpan.FromMinutes(45)) == "(45분)", "5시간 초기화는 60분 미만이면 분 표시");
+        Check(Reset(300, TimeSpan.FromMinutes(120)) == "(2시간)", "5시간 초기화는 정각이면 시간만 표시");
+        Check(Reset(0, TimeSpan.FromHours(10 * 24 + 19)) == "(10일 19시간)", "월간 초기화는 일·시간 표시");
+        Check(Reset(0, TimeSpan.FromHours(10)) == "(10시간)", "월간 초기화는 24시간 미만이면 시간 표시");
     }
 
     private static void CheckUsagePalette()

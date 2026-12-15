@@ -7,7 +7,7 @@ namespace CodexUsageWidget;
 internal static class UsagePalette
 {
     private static readonly Color Amber = Color.FromArgb(214, 168, 38);
-    private static readonly Color Green = Color.FromArgb(18, 137, 105);
+    internal static readonly Color Green = Color.FromArgb(18, 137, 105);
 
     internal static Color ForRemaining(int remaining, Color warning, Color danger)
     {

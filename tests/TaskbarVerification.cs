@@ -123,16 +123,18 @@ internal static class TaskbarVerification
             Check(Short("5시간", "(223분)") == "5H" && Short("주간", "(132시간)") == "W"
                 && Short("월간", "(11일 2시간)") == "M", "배지 한도 이름 축약");
             Check(Short("Opus", "x") == "O-W" && Short("Sonnet", "x") == "S-W", "Claude 모델별 축약");
-            Check(Time("(223분)") == "223m" && Time("(132시간)") == "132h" && Time("(11일 2시간)") == "11d2h",
-                "배지 남은 시간 축약");
+            Check(Time("(45분)") == "45m" && Time("(2시간 55분)") == "2h55m" && Time("(1시간 5분)") == "1h05m",
+                "배지 남은 시간: 60분이 넘으면 시간·분으로 표시");
+            Check(Time("(20시간)") == "20h00m" && Time("(132시간)") == "5d12h" && Time("(24시간)") == "1d00h"
+                && Time("(25시간)") == "1d01h" && Time("(11일 2시간)") == "11d02h",
+                "배지 남은 시간: 24시간이 넘으면 일·시간으로 표시");
         }
-        using var icon = new Icon("assets/Widget.ico");
         using var menu = new ContextMenuStrip();
         menu.Items.Add("검증 메뉴");
-        VerifyContextMenuSurvivesButtonRecreation(icon);
-        VerifyRenderingColumnPositions(icon);
+        VerifyContextMenuSurvivesButtonRecreation();
+        VerifyRenderingColumnPositions();
         var clicked = false;
-        using var badge = (IDisposable)Activator.CreateInstance(Badge, Flags, null, new object[] { icon, menu, (Action)(() => clicked = true) }, null)!;
+        using var badge = (IDisposable)Activator.CreateInstance(Badge, Flags, null, new object[] { menu, (Action)(() => clicked = true) }, null)!;
         // 주 모니터를 덮는 전체화면 앱에 가려지지 않도록 보조 모니터가 있으면 그쪽에 배지를 둔다.
         var testScreen = Screen.AllScreens.Skip(1).FirstOrDefault() ?? Screen.PrimaryScreen!;
         Invoke(badge, "SetMonitor", testScreen.DeviceName);
@@ -152,12 +154,6 @@ internal static class TaskbarVerification
         Check(GetParent(button.Handle) == taskbar, "실제 Windows 작업표시줄의 자식 창으로 표시");
         Check(GetWindowRect(button.Handle, out var rect) && area.Contains(rect.Rectangle), "버튼이 작업표시줄 내부에 표시");
         Check(!obstacles.Any(item => item.IntersectsWith(rect.Rectangle)), "실제 날씨·시작·앱·트레이 아이콘과 겹침 없음");
-        var sampledColor = (Color?)Badge.GetMethod("SampleTaskbarColor", Flags)!
-            .Invoke(null, new object[] { new Point(area.Left + 8, area.Top + 8), 120, 24, 4 });
-        Check(sampledColor is null
-            || Math.Max(sampledColor.Value.R, Math.Max(sampledColor.Value.G, sampledColor.Value.B))
-                - Math.Min(sampledColor.Value.R, Math.Min(sampledColor.Value.G, sampledColor.Value.B)) <= 70,
-            "작업표시줄 샘플 색상 채도 제한");
         // 마우스가 배지 위에 있으면 툴팁이 클릭 판정을 가리므로 치우고 바로 확인한다.
         // 타이머가 배지를 재생성할 수 있어 판정 직전에 현재 핸들과 위치를 다시 읽는다.
         SetCursorPos(5, 5);
@@ -248,6 +244,7 @@ internal static class TaskbarVerification
             image.Save("obj/taskbar-verification/taskbar.png");
             using var rendered = new Bitmap(button.Width, button.Height);
             button.DrawToBitmap(rendered, button.ClientRectangle);
+            var backgroundKey = ((Color?)button.GetType().GetProperty("BackgroundKey", Flags)!.GetValue(button))?.ToArgb() ?? 0;
             var screenInk = 0;
             var drawnInk = 0;
             var insetX = Math.Max(1, image.Width / 10);
@@ -256,7 +253,8 @@ internal static class TaskbarVerification
                 for (var x = insetX; x < image.Width - insetX; x++)
                 {
                     if (image.GetPixel(x, y).GetBrightness() < 0.55f) screenInk++;
-                    if (rendered.GetPixel(x, y).GetBrightness() < 0.55f) drawnInk++;
+                    var drawn = rendered.GetPixel(x, y);
+                    if (drawn.ToArgb() != backgroundKey && drawn.GetBrightness() < 0.55f) drawnInk++;
                 }
             Check(screenInk > 20 && screenInk > drawnInk * 0.5,
                 "실제 화면에서도 버튼 내용이 가려지지 않고 표시");
@@ -299,7 +297,7 @@ internal static class TaskbarVerification
         var originalButton = Button(badge)!;
         var badgeButtonType = Badge.GetNestedType("BadgeButton", Flags)!;
         var orphan = (Button)Activator.CreateInstance(badgeButtonType, Flags, null,
-            new object[] { new IntPtr(999999), 96, icon }, null)!;
+            new object[] { new IntPtr(999999), 96 }, null)!;
         try
         {
             orphan.GetType().GetProperty("SlotWidth", Flags)!.SetValue(orphan, 120);
@@ -321,18 +319,18 @@ internal static class TaskbarVerification
         badge.Dispose();
         Check(!IsWindow(handle), "종료 시 작업표시줄 표시 제거");
         VerifyMainForm();
-        VerifyMonitorChangeDuringQueryQueuesLatestRefresh(icon, menu);
-        VerifyGenerationChangeDuringQueryQueuesLatestRefresh(icon, menu);
-        VerifyEmptyUpdateDuringQueryStaysHidden(icon, menu);
+        VerifyMonitorChangeDuringQueryQueuesLatestRefresh(menu);
+        VerifyGenerationChangeDuringQueryQueuesLatestRefresh(menu);
+        VerifyEmptyUpdateDuringQueryStaysHidden(menu);
         VerifyTimerExceptionDoesNotEscape();
         Console.WriteLine($"작업표시줄 검증 {checks}개 통과");
     }
 
-    private static void VerifyContextMenuSurvivesButtonRecreation(Icon icon)
+    private static void VerifyContextMenuSurvivesButtonRecreation()
     {
         using var menu = new ContextMenuStrip();
         menu.Items.Add("검증 메뉴");
-        using var badge = CreateBadge(icon, menu);
+        using var badge = CreateBadge(menu);
         Invoke(badge, "Update", Rows(("Codex", new object?[] { Cell("5시간", 73, "(245분)"), Cell("주간", 54, "(59시간)"), null })));
         Invoke(badge, "Start");
         Wait(() => Button(badge) is { Visible: true });
@@ -347,7 +345,7 @@ internal static class TaskbarVerification
         menu.Close();
     }
 
-    private static void VerifyRenderingColumnPositions(Icon icon)
+    private static void VerifyRenderingColumnPositions()
     {
         var taskbar = FindWindow("Shell_TrayWnd", null);
         var dpi = taskbar == IntPtr.Zero ? 96 : (int)GetDpiForWindow(taskbar);
@@ -357,29 +355,31 @@ internal static class TaskbarVerification
         var rows = Rows(
             ("Codex", new object?[] { Cell("5시간", 5, "(1분)"), null, Cell("월간", 5, "(1일)") }));
         var mode = Enum.Parse(Badge.GetNestedType("BadgeMode", Flags)!, "Full");
-        var table = Badge.GetMethod("MeasureTable", Flags)!.Invoke(null, new object[] { measure, font, rows, false, dpi * 40 / 96, dpi, mode })!;
+        var left = dpi * 8 / 96;
+        var table = Badge.GetMethod("MeasureTable", Flags)!.Invoke(null, new object[] { measure, font, rows, false, left, dpi, mode })!;
         var width = (int)table.GetType().GetProperty("Width", Flags)!.GetValue(table)!;
         var height = (int)table.GetType().GetProperty("Height", Flags)!.GetValue(table)!;
         var pillHeight = (int)table.GetType().GetProperty("PillHeight", Flags)!.GetValue(table)!;
-        using var button = (Button)Activator.CreateInstance(buttonType, Flags, null, new object[] { taskbar, dpi, icon }, null)!;
+        using var button = (Button)Activator.CreateInstance(buttonType, Flags, null, new object[] { taskbar, dpi }, null)!;
         button.GetType().GetProperty("Rows", Flags)!.SetValue(button, rows);
         button.GetType().GetProperty("Mode", Flags)!.SetValue(button, mode);
         button.GetType().GetProperty("CurrentIndex", Flags)!.SetValue(button, 0);
         button.GetType().GetProperty("DangerColor", Flags)!.SetValue(button, Color.FromArgb(255, 0, 0));
-        button.BackColor = Color.Black;
         button.ForeColor = Color.White;
         button.Size = new Size(width, height);
         button.Visible = false;
         using var image = new Bitmap(width, height);
         button.DrawToBitmap(image, button.ClientRectangle);
         var top = Math.Max(0, (height - pillHeight) / 2);
-        var left = dpi * 40 / 96;
         var stripHeight = Math.Max(3, dpi * 4 / 96);
         var stripY = top + pillHeight - stripHeight;
         var rowPixels = RedPixels(image, stripY + stripHeight / 2, stripY + stripHeight / 2 + 1, left);
         var segments = rowPixels.Count == 0 ? 0
             : 1 + rowPixels.Zip(rowPixels.Skip(1), (first, second) => second - first).Count(gap => gap > 6);
         Check(segments >= 2, "한도마다 게이지바 렌더링");
+        var remainingPixels = GreenPixels(image, stripY + stripHeight / 2, stripY + stripHeight / 2 + 1, left);
+        Check(remainingPixels.Count > 0, "남은량 게이지는 녹색으로 표시");
+        Check(rowPixels.Count > remainingPixels.Count, "사용량 게이지는 빨간색으로 남은량보다 넓게 표시");
         var white = WhitePixels(image, top, top + pillHeight, left);
         Check(white.Count > 0, "게이지 위에 한도 이름·잔여 비율·남은 시간 텍스트 렌더링");
     }
@@ -399,6 +399,15 @@ internal static class TaskbarVerification
         for (var y = top; y < bottom; y++)
             for (var x = left; x < image.Width; x++)
                 if (image.GetPixel(x, y).ToArgb() == Color.Red.ToArgb()) result.Add(x);
+        return result;
+    }
+
+    private static List<int> GreenPixels(Bitmap image, int top, int bottom, int left)
+    {
+        var result = new List<int>();
+        for (var y = top; y < bottom; y++)
+            for (var x = left; x < image.Width; x++)
+                if (image.GetPixel(x, y).ToArgb() == UsagePalette.Green.ToArgb()) result.Add(x);
         return result;
     }
 
@@ -444,29 +453,29 @@ internal static class TaskbarVerification
             "UIA 조회 경과 시간과 마지막 조회 시각 기록");
     }
 
-    private static void VerifyMonitorChangeDuringQueryQueuesLatestRefresh(Icon icon, ContextMenuStrip menu)
+    private static void VerifyMonitorChangeDuringQueryQueuesLatestRefresh(ContextMenuStrip menu)
     {
-        var result = ObserveRefreshRace(icon, menu, badge => Invoke(badge, "SetMonitor", @"\\.\DISPLAY__VERIFY_CHANGED__"));
+        var result = ObserveRefreshRace(menu, badge => Invoke(badge, "SetMonitor", @"\\.\DISPLAY__VERIFY_CHANGED__"));
         Check(result.Queued == 1, "UIA 조회 중 모니터 변경 시 최신 요청을 한 번 더 예약");
     }
 
-    private static void VerifyGenerationChangeDuringQueryQueuesLatestRefresh(Icon icon, ContextMenuStrip menu)
+    private static void VerifyGenerationChangeDuringQueryQueuesLatestRefresh(ContextMenuStrip menu)
     {
-        var result = ObserveRefreshRace(icon, menu, badge => Invoke(badge, "Update",
+        var result = ObserveRefreshRace(menu, badge => Invoke(badge, "Update",
             Rows(("Codex", new object?[] { Cell("5시간", 46, "(245분)"), Cell("주간", 54, "(59시간)"), null }))));
         Check(result.Queued == 1, "UIA 조회 중 데이터 세대 변경 시 최신 요청을 한 번 더 예약");
     }
 
-    private static void VerifyEmptyUpdateDuringQueryStaysHidden(Icon icon, ContextMenuStrip menu)
+    private static void VerifyEmptyUpdateDuringQueryStaysHidden(ContextMenuStrip menu)
     {
-        var result = ObserveRefreshRace(icon, menu, badge => Invoke(badge, "Update", Rows()));
+        var result = ObserveRefreshRace(menu, badge => Invoke(badge, "Update", Rows()));
         Check(!result.Visible, "UIA 조회 중 빈 목록 수신 후 배지가 다시 표시되지 않음");
         Check(result.Queued == 0, "빈 목록 후속 갱신에서 불필요한 UIA 재조회 없음");
     }
 
-    private static (bool Visible, int Queued) ObserveRefreshRace(Icon icon, ContextMenuStrip menu, Action<IDisposable> change)
+    private static (bool Visible, int Queued) ObserveRefreshRace(ContextMenuStrip menu, Action<IDisposable> change)
     {
-        using var badge = CreateBadge(icon, menu);
+        using var badge = CreateBadge(menu);
         Invoke(badge, "Update", Rows(("Codex", new object?[] { Cell("5시간", 73, "(245분)"), Cell("주간", 54, "(59시간)"), null })));
         Wait(() => Button(badge) is { Visible: true } && !Refreshing(badge));
         var staWork = (BlockingCollection<Action>)Badge.GetField("StaWork", Flags)!.GetValue(null)!;
@@ -504,9 +513,8 @@ internal static class TaskbarVerification
             try
             {
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                using var icon = new Icon("assets/Widget.ico");
                 using var menu = new ContextMenuStrip();
-                using var badge = CreateBadge(icon, menu);
+                using var badge = CreateBadge(menu);
                 Invoke(badge, "Update", Rows(("Codex", new object?[] { Cell("5시간", 73, "(245분)"), Cell("주간", 54, "(59시간)"), null })));
                 Invoke(badge, "Start");
                 Wait(() => Button(badge) is { Visible: true } && !Refreshing(badge));
@@ -516,7 +524,6 @@ internal static class TaskbarVerification
                 try
                 {
                     Button(badge)!.Dispose();
-                    icon.Dispose();
                     timer.Interval = 1;
                     var deadline = DateTime.UtcNow.AddSeconds(2);
                     while (DateTime.UtcNow < deadline) { Application.DoEvents(); Thread.Sleep(20); }
@@ -537,8 +544,8 @@ internal static class TaskbarVerification
         Check(true, "타이머 갱신의 예상 예외가 앱 경계로 새지 않음");
     }
 
-    private static IDisposable CreateBadge(Icon icon, ContextMenuStrip menu)
-        => (IDisposable)Activator.CreateInstance(Badge, Flags, null, new object[] { icon, menu, (Action)(() => { }) }, null)!;
+    private static IDisposable CreateBadge(ContextMenuStrip menu)
+        => (IDisposable)Activator.CreateInstance(Badge, Flags, null, new object[] { menu, (Action)(() => { }) }, null)!;
     private static bool Refreshing(IDisposable badge) => (bool)Badge.GetField("refreshing", Flags)!.GetValue(badge)!;
 
     private static void VerifyMainForm()
@@ -549,6 +556,8 @@ internal static class TaskbarVerification
         using var form = (Form)Activator.CreateInstance(type, true)!;
         try
         {
+            // Windows 11 작업표시줄 XAML 호스트가 화면 오른쪽 아래 기본 위치를 덮을 수 있어 안쪽에 띄운다.
+            form.Location = new Point(120, 120);
             form.Show();
             var badge = (IDisposable)type.GetField("taskbarBadge", Flags)!.GetValue(form)!;
             Wait(() => Button(badge) is { Visible: true });
@@ -585,7 +594,7 @@ internal static class TaskbarVerification
                 && Screen.FromHandle(GetParent(button.Handle)).DeviceName == screen.DeviceName);
             Check(Screen.FromControl(form).DeviceName == screen.DeviceName, "선택한 모니터로 바탕화면 위젯 이동");
             var button = Button(badge)!;
-            var point = button.PointToScreen(new Point(button.Width / 2, button.Height / 2));
+            var point = button.PointToScreen(OpaquePoint(button));
             Check(screen.Bounds.Contains(point), "선택한 모니터의 작업표시줄로 표시 이동");
             // 메뉴 닫힘 애니메이션이 끝나기 전에는 그 창이 버튼 위를 덮을 수 있다.
             var hitDeadline = DateTime.UtcNow.AddSeconds(3);
@@ -605,7 +614,7 @@ internal static class TaskbarVerification
         var tray = (NotifyIcon)form.GetType().GetField("tray", Flags)!.GetValue(form)!;
         var menu = tray.ContextMenuStrip!;
         Check(ReferenceEquals(form.ContextMenuStrip, menu) && ReferenceEquals(button.ContextMenuStrip, menu), "위젯 창·작업표시줄·트레이에서 같은 메뉴 인스턴스 공유");
-        var point = button.PointToScreen(new Point(button.Width / 2, button.Height / 2));
+        var point = button.PointToScreen(OpaquePoint(button));
         form.Hide();
         RightClick(button, point);
         Check(menu.Items[0].Text == "위젯 보이기" && !form.Visible, "숨겨진 창을 강제로 열지 않고 우클릭 메뉴 표시");
@@ -628,11 +637,23 @@ internal static class TaskbarVerification
         menu.Items[0].PerformClick();
         menu.Close();
         Check(!form.Visible, "공유 메뉴의 위젯 숨기기 실행");
-        RightClick(button, button.PointToScreen(new Point(button.Width / 2, button.Height / 2)));
+        RightClick(button, button.PointToScreen(OpaquePoint(button)));
         menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "위젯 설정").PerformClick();
         menu.Close();
         Check(form.Visible && form.OwnedForms.Length == 1, "공유 메뉴의 설정 창 열기 실행");
         form.OwnedForms.Single().Close();
+    }
+
+    private static Point OpaquePoint(Button button)
+    {
+        // 배경은 투명(색 키)이라 실제로 그려진 내용 위에서만 창이 마우스 입력을 받는다.
+        using var rendered = new Bitmap(button.Width, button.Height);
+        button.DrawToBitmap(rendered, button.ClientRectangle);
+        var key = ((Color)button.GetType().GetProperty("BackgroundKey", Flags)!.GetValue(button)!).ToArgb();
+        for (var y = button.Height - 2; y >= 0; y--)
+            for (var x = button.Width / 3; x < Math.Max(1, button.Width - 1); x++)
+                if (rendered.GetPixel(x, y).ToArgb() != key) return new Point(x, y);
+        return new Point(button.Width / 2, button.Height / 2);
     }
 
     private static void RightClick(Control control, Point screen)

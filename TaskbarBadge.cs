@@ -2,6 +2,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Windows.Automation;
 using Microsoft.Win32;
 
@@ -29,13 +31,34 @@ internal sealed class TaskbarBadge : IDisposable
             _ => Label
         };
 
-        /// <summary>배지용 짧은 남은 시간. 예: (11일 2시간) → 11d2h, (223분) → 223m.</summary>
-        internal string ShortReset => Reset.Trim('(', ')')
-            .Replace("시간", "h")
-            .Replace("분", "m")
-            .Replace("일 ", "d")
-            .Replace("일", "d")
-            .Replace(" ", string.Empty);
+        /// <summary>
+        /// 배지용 짧은 남은 시간. 60분이 넘으면 시간·분, 24시간이 넘으면 일·시간으로 나눈다.
+        /// 예: (2시간 55분) → 2h55m, (5일 11시간) → 5d11h, (24시간) → 1d00h.
+        /// </summary>
+        internal string ShortReset
+        {
+            get
+            {
+                var matches = Regex.Matches(Reset, @"(\d+)\s*(일|시간|분)");
+                if (matches.Count == 0)
+                    return Reset.Trim('(', ')').Replace(" ", string.Empty);
+                var totalMinutes = 0;
+                foreach (Match match in matches)
+                {
+                    var value = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+                    totalMinutes += match.Groups[2].Value switch
+                    {
+                        "일" => value * 24 * 60,
+                        "시간" => value * 60,
+                        _ => value
+                    };
+                }
+                if (totalMinutes < 60) return $"{totalMinutes}m";
+                if (totalMinutes < 24 * 60)
+                    return $"{totalMinutes / 60}h{totalMinutes % 60:00}m";
+                return $"{totalMinutes / (24 * 60)}d{totalMinutes % (24 * 60) / 60:00}h";
+            }
+        }
     }
 
     /// <summary>서비스 한 줄. Cells는 5시간·주간·월간 순서로 고정해 줄마다 열이 맞도록 한다.</summary>
@@ -64,7 +87,6 @@ internal sealed class TaskbarBadge : IDisposable
     private bool? lightTheme;
     private DateTimeOffset themeCheckedAt;
     private readonly Action openWidget;
-    private readonly Icon icon;
     private readonly ContextMenuStrip menu;
     private BadgeButton? button;
     private IReadOnlyList<Row> rows = Array.Empty<Row>();
@@ -80,9 +102,8 @@ internal sealed class TaskbarBadge : IDisposable
     internal long? LastQueryMilliseconds { get; private set; }
     internal DateTimeOffset? LastQueryAt { get; private set; }
 
-    internal TaskbarBadge(Icon icon, ContextMenuStrip menu, Action openWidget)
+    internal TaskbarBadge(ContextMenuStrip menu, Action openWidget)
     {
-        this.icon = icon;
         this.menu = menu;
         // 탐색기와 배율이 달라도 메뉴는 앱의 좌표계에서 생성한다.
         _ = menu.Handle;
@@ -438,7 +459,7 @@ internal sealed class TaskbarBadge : IDisposable
             if (button is null || button.IsDisposed || !button.IsHandleCreated || button.Taskbar != layout.Taskbar || button.Dpi != layout.Dpi)
             {
                 button?.Dispose();
-                button = new BadgeButton(layout.Taskbar, layout.Dpi, icon) { ContextMenuStrip = menu };
+                button = new BadgeButton(layout.Taskbar, layout.Dpi) { ContextMenuStrip = menu };
                 button.Click += (_, _) => openWidget();
                 // 상세 툴팁을 읽는 동안에는 다음 서비스로 넘어가지 않는다.
                 button.MouseEnter += (_, _) => rotationTimer.Stop();
@@ -449,14 +470,15 @@ internal sealed class TaskbarBadge : IDisposable
             var margin = layout.Dpi * 4 / 96;
             var available = Math.Max(layout.Dpi * 18 / 96, layout.Bounds.Height - 2 * margin);
             using var graphics = button.CreateGraphics();
-            var left = layout.Dpi * 40 / 96;
+            // 맨 왼쪽 앱 아이콘 없이 서비스 로고가 여백 안에서 시작한다.
+            var left = layout.Dpi * 8 / 96;
             var free = LargestGap(layout.Bounds, layout.Occupied, margin);
             Size size;
             if (rows.Count == 0)
             {
                 mode = BadgeMode.Full;
                 var width = Math.Max(TextRenderer.MeasureText(graphics, "5시간 100%\n주간 100%", button.Font).Width,
-                    TextRenderer.MeasureText(graphics, text + (stale ? " !" : ""), button.Font).Width) + layout.Dpi * 52 / 96;
+                    TextRenderer.MeasureText(graphics, text + (stale ? " !" : ""), button.Font).Width) + layout.Dpi * 16 / 96;
                 if (width + margin > free) { button.Visible = false; return; }
                 var height = Math.Min(available, Measure(graphics, text, button.Font).Height + 4);
                 size = new Size(width, height);
@@ -495,30 +517,21 @@ internal sealed class TaskbarBadge : IDisposable
             button.SlotWidth = slotWidth;
             if (mode != BadgeMode.Micro)
                 size.Width = WidthForCurrent(graphics, button.Font, layout.Dpi, slotWidth);
-            // 배지가 보이기 전에 한 번만 읽어 두고, 갱신할 때마다 색이 바뀌지 않게 한다.
-            var lightTheme = IsLightTheme();
-            if (button.CachedBackground is { } cached && (cached.GetBrightness() > 0.55f) != lightTheme)
-                button.CachedBackground = null;
-            if (button.CachedBackground is null)
-            {
-                var sampleColor = SampleTaskbarColor(location.Value, slotWidth, size.Height, margin);
-                button.CachedBackground = sampleColor is { } value && (value.GetBrightness() > 0.55f) == lightTheme
-                    ? value
-                    : lightTheme ? Color.FromArgb(243, 243, 243) : Color.FromArgb(32, 32, 32);
-            }
+            // 배지 배경은 색 키로 투명하게 비워 뒤의 작업표시줄 색이 그대로 보이게 한다.
+            // 색 키는 글자·로고·게이지 가장자리의 안티에일리어싱이 작업표시줄 색과 자연스럽게 섞이도록
+            // 실제 작업표시줄 여백 색을 읽어 정한다. 샘플이 잘못돼도 배경은 투명하므로 색이 바뀌지 않는다.
+            var light = IsLightTheme();
+            var backgroundSample = SampleTaskbarColor(location.Value, slotWidth, size.Height, margin);
+            button.SetBackgroundKey(backgroundSample ?? (light ? Color.FromArgb(243, 243, 243) : Color.FromArgb(32, 32, 32)));
             button.SetBounds(location.Value.X - layout.Bounds.X, location.Value.Y - layout.Bounds.Y, size.Width, size.Height);
             using var outline = GlassForm.RoundedRectangle(button.ClientRectangle, layout.Dpi * 8f / 96);
             var previous = button.Region;
             button.Region = new Region(outline);
             previous?.Dispose();
-            var sampled = button.CachedBackground;
-            var light = sampled is { } sample ? sample.GetBrightness() > 0.55f : IsLightTheme();
-            var background = sampled ?? (light ? Color.FromArgb(236, 242, 250) : Color.FromArgb(39, 43, 51));
-            button.BackColor = background;
+            // 글자색은 테마 밝기에 맞춘다. 배경은 색 키로 투명하다.
             button.ForeColor = light ? Color.FromArgb(38, 60, 90) : Color.FromArgb(234, 241, 250);
             button.WarningColor = light ? Color.FromArgb(173, 109, 20) : Color.FromArgb(230, 169, 74);
             button.DangerColor = light ? Color.FromArgb(199, 58, 69) : Color.FromArgb(240, 120, 130);
-            button.FlatAppearance.MouseOverBackColor = Blend(background, light ? Color.White : Color.Black, 0.14f);
             ApplyText();
             button.Visible = true;
             Native.SetWindowPos(button.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
@@ -550,37 +563,36 @@ internal sealed class TaskbarBadge : IDisposable
     }
 
     /// <summary>
-    /// 배지가 들어갈 구간을 넓게 읽어 중간값으로 작업표시줄 색을 정한다.
-    /// 채도가 높은 픽셀(이웃 아이콘, 게이지 바 등)은 빼므로 배경색이 엉뚱하게 물들지 않는다.
+    /// 배지 위·아래의 작업표시줄 여백 띠에서 색을 넓게 읽어 중간값으로 정한다.
+    /// 배지가 이미 표시 중이어도 자기 자신을 캡처하지 않는다.
     /// </summary>
     private static Color? SampleTaskbarColor(Point location, int width, int height, int margin)
     {
-        var colors = new List<Color>();
+        var span = Math.Max(1, width);
+        var offset = Math.Max(1, margin / 2);
+        var top = location.Y - offset;
+        var bottom = location.Y + height + offset - 1;
         try
         {
-            var center = location.Y + Math.Max(1, height / 2);
-            var step = Math.Max(2, width / 24);
-            using var bitmap = new Bitmap(1, 1);
-            using var graphics = Graphics.FromImage(bitmap);
-            for (var x = location.X + 2; x < location.X + Math.Max(3, width - 1); x += step)
+            using var upper = new Bitmap(span, 1);
+            using var lower = new Bitmap(span, 1);
+            using (var graphics = Graphics.FromImage(upper))
+                graphics.CopyFromScreen(location.X, top, 0, 0, new Size(span, 1));
+            using (var graphics = Graphics.FromImage(lower))
+                graphics.CopyFromScreen(location.X, bottom, 0, 0, new Size(span, 1));
+            var colors = new List<Color>(span * 2);
+            var step = Math.Max(1, span / 48);
+            for (var x = 0; x < span; x += step)
             {
-                foreach (var y in new[] { center - 4, center, center + 4 })
-                {
-                    graphics.CopyFromScreen(x, y, 0, 0, new Size(1, 1));
-                    var pixel = bitmap.GetPixel(0, 0);
-                    if (Math.Max(pixel.R, Math.Max(pixel.G, pixel.B)) - Math.Min(pixel.R, Math.Min(pixel.G, pixel.B)) <= 70)
-                        colors.Add(pixel);
-                }
+                colors.Add(upper.GetPixel(x, 0));
+                colors.Add(lower.GetPixel(x, 0));
             }
+            return Median(colors);
         }
         catch (Exception error) when (error is ExternalException or ArgumentException or InvalidOperationException or Win32Exception)
         {
-            return colors.Count < 3 ? null : Median(colors);
+            return null;
         }
-        if (colors.Count < 3) return null;
-        var median = Median(colors);
-        var saturation = Math.Max(median.R, Math.Max(median.G, median.B)) - Math.Min(median.R, Math.Min(median.G, median.B));
-        return saturation <= 70 ? median : null;
     }
 
     private static Color Median(List<Color> colors)
@@ -604,12 +616,6 @@ internal sealed class TaskbarBadge : IDisposable
             return true;
         }
     }
-
-    private static Color Blend(Color from, Color to, float amount)
-        => Color.FromArgb(
-            (int)Math.Clamp(from.R + (to.R - from.R) * amount, 0, 255),
-            (int)Math.Clamp(from.G + (to.G - from.G) * amount, 0, 255),
-            (int)Math.Clamp(from.B + (to.B - from.B) * amount, 0, 255));
 
     internal sealed record Layout(IntPtr Taskbar, Rectangle Bounds, int Dpi, Rectangle[] Occupied);
 
@@ -690,7 +696,7 @@ internal sealed class TaskbarBadge : IDisposable
 
     private int WidthForRow(Graphics graphics, Font font, int dpi, Row row, int maxWidth)
     {
-        var left = dpi * 40 / 96;
+        var left = dpi * 8 / 96;
         var table = MeasureTable(graphics, font, new[] { row }, stale, left, dpi, mode);
         return Math.Min(maxWidth, Math.Max(dpi * 64 / 96, table.Width));
     }
@@ -853,7 +859,6 @@ internal sealed class TaskbarBadge : IDisposable
         internal IReadOnlyList<Row> Rows { get; set; } = Array.Empty<Row>();
         internal int CurrentIndex { get; set; }
         internal int SlotWidth { get; set; }
-        internal Color? CachedBackground { get; set; }
         internal float SlideProgress { get; set; } = 1f;
         internal int TransitionOffsetY { get; set; }
         internal int TransitionOldWidth { get; set; }
@@ -865,12 +870,17 @@ internal sealed class TaskbarBadge : IDisposable
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
         internal Color DangerColor { get; set; } = Color.FromArgb(199, 58, 69);
         private readonly Font textFont;
-        private readonly Bitmap iconImage;
 
-        internal BadgeButton(IntPtr taskbar, int dpi, Icon icon)
+        // 배경을 투명하게 비울 색 키. 작업표시줄 여백 색으로 갱신되어 가장자리 안티에일리어싱이 자연스럽다.
+        private Color backgroundKey = Color.FromArgb(32, 32, 32);
+        private byte windowAlpha = 255;
+        internal Color BackgroundKey => backgroundKey;
+
+        internal BadgeButton(IntPtr taskbar, int dpi)
         {
             Taskbar = taskbar;
             Dpi = dpi;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
             textFont = new Font("Segoe UI", BadgeFontSize);
             Font = textFont;
             FlatStyle = FlatStyle.Flat;
@@ -878,8 +888,6 @@ internal sealed class TaskbarBadge : IDisposable
             Cursor = Cursors.Hand;
             TabStop = false;
             AccessibleRole = AccessibleRole.PushButton;
-            using var source = icon.ToBitmap();
-            iconImage = new Bitmap(source, new Size(dpi * 24 / 96, dpi * 24 / 96));
         }
 
         protected override CreateParams CreateParams
@@ -897,13 +905,31 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            // 탐색기의 합성 표면에 가려지지 않도록 별도의 계층 표면으로 그린다.
-            if (!Native.SetLayeredWindowAttributes(Handle, 0, 255, 2)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            // 탐색기의 합성 표면에 가려지지 않도록 별도의 계층 표면으로 그리고,
+            // 색 키 픽셀은 투명하게 비워 뒤의 작업표시줄 색이 그대로 보이게 한다.
+            ApplyLayeredAttributes(windowAlpha);
+        }
+
+        private void ApplyLayeredAttributes(byte alpha)
+        {
+            windowAlpha = alpha;
+            if (!IsHandleCreated) return;
+            var key = (uint)(backgroundKey.ToArgb() & 0xFFFFFF);
+            if (!Native.SetLayeredWindowAttributes(Handle, key, alpha, 3))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        internal void SetBackgroundKey(Color color)
+        {
+            if (backgroundKey.ToArgb() == color.ToArgb()) return;
+            backgroundKey = color;
+            ApplyLayeredAttributes(windowAlpha);
+            if (IsHandleCreated) Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(ClientRectangle.Contains(PointToClient(MousePosition)) ? FlatAppearance.MouseOverBackColor : BackColor);
+            e.Graphics.Clear(backgroundKey);
             // 항상 지금 화면을 직접 그린다. 비트맵을 겹쳐 그리지 않으므로 글자 굵기가 바뀌지 않는다.
             // 전환 중 내용 교체와 투명도는 타이머가 창 속성으로만 바꾼다.
             DrawContent(e.Graphics, TransitionOffsetY);
@@ -912,10 +938,9 @@ internal sealed class TaskbarBadge : IDisposable
         /// <summary>현재 서비스 내용을 주어진 세로 오프셋에 그린다. 글자까지 함께 움직이도록 좌표를 직접 더한다.</summary>
         private void DrawContent(Graphics graphics, int offsetY)
         {
-            var left = Dpi * 40 / 96;
+            var left = Dpi * 8 / 96;
             if (Rows.Count == 0)
             {
-                graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2 + offsetY);
                 TextRenderer.DrawText(graphics, Text, Font, new Rectangle(left, offsetY, Width - left - Dpi * 8 / 96, Height),
                     ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                 return;
@@ -929,7 +954,6 @@ internal sealed class TaskbarBadge : IDisposable
                     DrawMicroLine(graphics, micro.Lines[index], micro.LeftPad, microTop + index * micro.LineHeight, micro.TextWidth, micro.LineHeight, microFlags);
                 return;
             }
-            graphics.DrawImage(iconImage, Dpi * 8 / 96, (Height - iconImage.Height) / 2 + offsetY);
 
             var currentIndex = Math.Clamp(CurrentIndex, 0, Rows.Count - 1);
             var row = Rows[currentIndex];
@@ -994,11 +1018,7 @@ internal sealed class TaskbarBadge : IDisposable
         }
 
         /// <summary>전환 중에는 창 전체 투명도를 낮춰 이전·새 화면이 동시에 보이지 않게 한다.</summary>
-        internal void SetWindowAlpha(byte alpha)
-        {
-            if (!IsHandleCreated) return;
-            Native.SetLayeredWindowAttributes(Handle, 0, alpha, 2);
-        }
+        internal void SetWindowAlpha(byte alpha) => ApplyLayeredAttributes(alpha);
 
         internal void UpdateRoundedRegion()
         {
@@ -1015,26 +1035,39 @@ internal sealed class TaskbarBadge : IDisposable
             if (disposing)
             {
                 textFont.Dispose();
-                iconImage.Dispose();
             }
         }
 
-        /// <summary>한도 하나를 텍스트 아래 얇은 진행 바로 그린다. 감싸는 알약 배경이나 외곽선은 쓰지 않는다.</summary>
+        /// <summary>
+        /// 한도 하나를 텍스트 아래 얇은 진행 바로 그린다. 왼쪽 남은량은 녹색, 오른쪽 사용량은 빨간색으로 채운다.
+        /// 감싸는 알약 배경이나 외곽선은 쓰지 않는다.
+        /// </summary>
         private void DrawPillGauge(Graphics graphics, RectangleF bounds, int remaining)
         {
             if (bounds.Width <= 1 || bounds.Height <= 1) return;
             var barHeight = Math.Max(3, Dpi * 4 / 96);
             var bar = new RectangleF(bounds.X, bounds.Bottom - barHeight, bounds.Width, barHeight);
-            using (var track = GlassForm.RoundedRectangle(bar, barHeight / 2f))
-            using (var trackBrush = new SolidBrush(Color.FromArgb(26, ForeColor)))
-                graphics.FillPath(trackBrush, track);
-            var filled = bar.Width * Math.Clamp(remaining, 0, 100) / 100f;
-            if (filled < 1) return;
-            var fillBounds = new RectangleF(bar.X, bar.Y, Math.Max(barHeight, filled), bar.Height);
-            using var fillPath = GlassForm.RoundedRectangle(fillBounds, barHeight / 2f);
-            var barColor = UsagePalette.ForRemaining(remaining, WarningColor, DangerColor);
-            using var brush = new SolidBrush(Stale ? Color.FromArgb(150, barColor) : barColor);
-            graphics.FillPath(brush, fillPath);
+            var remainingWidth = bar.Width * Math.Clamp(remaining, 0, 100) / 100f;
+            using var outline = GlassForm.RoundedRectangle(bar, barHeight / 2f);
+            var state = graphics.Save();
+            graphics.SetClip(outline);
+            try
+            {
+                if (remainingWidth > 0)
+                {
+                    using var remainingBrush = new SolidBrush(Stale ? Color.FromArgb(150, UsagePalette.Green) : UsagePalette.Green);
+                    graphics.FillRectangle(remainingBrush, bar.X, bar.Y, remainingWidth, bar.Height);
+                }
+                if (remainingWidth < bar.Width)
+                {
+                    using var usageBrush = new SolidBrush(Stale ? Color.FromArgb(150, DangerColor) : DangerColor);
+                    graphics.FillRectangle(usageBrush, bar.X + remainingWidth, bar.Y, bar.Width - remainingWidth, bar.Height);
+                }
+            }
+            finally
+            {
+                graphics.Restore(state);
+            }
         }
 
         /// <summary>진행 바 위쪽에 이름·잔여 비율·남은 시간을 쓴다.</summary>
@@ -1051,7 +1084,7 @@ internal sealed class TaskbarBadge : IDisposable
         /// <summary>서비스마다 로고 색을 달리해 작업표시줄에서도 한눈에 구분한다.</summary>
         private Color ValueColor(int remaining) => remaining < 10 ? DangerColor : remaining < 30 ? WarningColor : ForeColor;
 
-        private float RainbowLightness => BackColor.GetBrightness() < 0.5f ? 0.68f : 0.45f;
+        private float RainbowLightness => ForeColor.GetBrightness() < 0.5f ? 0.45f : 0.68f;
 
         /// <summary>아주 좁은 표시에서도 Go 태그만 무지개로 구분한다.</summary>
         private void DrawMicroLine(Graphics graphics, MicroLine line, int x, int y, int width, int lineHeight, TextFormatFlags flags)

@@ -144,7 +144,7 @@ internal sealed class UsageForm : GlassForm
         BuildUi();
         ResumeLayout(true);
         BuildTrayMenu();
-        taskbarBadge = new TaskbarBadge(Icon, tray.ContextMenuStrip!, () => { if (!IsDisposed) BeginInvoke((Action)ShowWidget); });
+        taskbarBadge = new TaskbarBadge(tray.ContextMenuStrip!, () => { if (!IsDisposed) BeginInvoke((Action)ShowWidget); });
         Opacity = Math.Clamp(settings.Opacity, 0.45, 1);
         RestorePosition();
         ResizeEnd += (_, _) => SavePosition();
@@ -796,15 +796,25 @@ internal sealed class UsageForm : GlassForm
                 BadgeResetText(window.WindowMinutes, ResetLeft(window.ResetsAt))))
             .FirstOrDefault();
 
-    /// <summary>작업표시줄에서는 초기화까지 남은 시간을 괄호로 짧게 적는다.</summary>
-    private static string BadgeResetText(int windowMinutes, TimeSpan timeLeft) => windowMinutes switch
+    /// <summary>
+    /// 작업표시줄에서는 초기화까지 남은 시간을 괄호로 짧게 적는다.
+    /// 60분이 넘으면 시간·분으로, 24시간이 넘으면 일·시간으로 나눠 표시한다.
+    /// </summary>
+    private static string BadgeResetText(int windowMinutes, TimeSpan timeLeft)
     {
-        300 => $"({(int)Math.Ceiling(timeLeft.TotalMinutes)}분)",
-        10080 => $"({(int)timeLeft.TotalHours}시간)",
-        _ => timeLeft >= TimeSpan.FromDays(1)
-            ? $"({(int)timeLeft.TotalDays}일 {timeLeft.Hours}시간)"
-            : $"({(int)Math.Ceiling(timeLeft.TotalHours)}시간)"
-    };
+        if (windowMinutes == 300)
+        {
+            var minutes = (int)Math.Ceiling(timeLeft.TotalMinutes);
+            if (minutes < 60) return $"({minutes}분)";
+            return minutes % 60 == 0
+                ? $"({minutes / 60}시간)"
+                : $"({minutes / 60}시간 {minutes % 60}분)";
+        }
+        var hours = windowMinutes == 10080 || timeLeft >= TimeSpan.FromDays(1)
+            ? (int)timeLeft.TotalHours
+            : (int)Math.Ceiling(timeLeft.TotalHours);
+        return hours < 24 ? $"({hours}시간)" : $"({hours / 24}일 {hours % 24}시간)";
+    }
 
     private static TimeSpan ResetLeft(long resetsAt)
     {
