@@ -159,7 +159,7 @@ internal static class TaskbarVerification
         SetCursorPos(5, 5);
         button = Button(badge)!;
         Check(GetWindowRect(button.Handle, out rect), "배지 표시 영역 다시 확인");
-        var hitPoint = new Point((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2);
+        var hitPoint = button.PointToScreen(OpaquePoint(button));
         Check(WindowFromPoint(hitPoint) == button.Handle,
             "작업표시줄 위에서 실제 클릭 가능한 위치");
         Check(button.Text == "Codex 5시간 73% (245분) · 주간 54% (59시간)", "서비스 한 줄 잔여량 표시");
@@ -244,7 +244,7 @@ internal static class TaskbarVerification
             image.Save("obj/taskbar-verification/taskbar.png");
             using var rendered = new Bitmap(button.Width, button.Height);
             button.DrawToBitmap(rendered, button.ClientRectangle);
-            var backgroundKey = ((Color?)button.GetType().GetProperty("BackgroundKey", Flags)!.GetValue(button))?.ToArgb() ?? 0;
+            var backgroundKey = ((Color)button.GetType().GetProperty("BackgroundKey", Flags)!.GetValue(button)!).ToArgb();
             var screenInk = 0;
             var drawnInk = 0;
             var insetX = Math.Max(1, image.Width / 10);
@@ -370,6 +370,11 @@ internal static class TaskbarVerification
         button.Visible = false;
         using var image = new Bitmap(width, height);
         button.DrawToBitmap(image, button.ClientRectangle);
+        var black = 0;
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+                if (image.GetPixel(x, y).ToArgb() == Color.Black.ToArgb()) black++;
+        Check(black > 100, "배지 배경은 투명 키로 비움");
         var top = Math.Max(0, (height - pillHeight) / 2);
         var stripHeight = Math.Max(3, dpi * 4 / 96);
         var stripY = top + pillHeight - stripHeight;
@@ -646,7 +651,7 @@ internal static class TaskbarVerification
 
     private static Point OpaquePoint(Button button)
     {
-        // 배경은 투명(색 키)이라 실제로 그려진 내용 위에서만 창이 마우스 입력을 받는다.
+        // 배경은 투명해 실제로 그려진 내용 위에서만 창이 마우스 입력을 받는다.
         using var rendered = new Bitmap(button.Width, button.Height);
         button.DrawToBitmap(rendered, button.ClientRectangle);
         var key = ((Color)button.GetType().GetProperty("BackgroundKey", Flags)!.GetValue(button)!).ToArgb();

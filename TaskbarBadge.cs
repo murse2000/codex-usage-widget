@@ -517,18 +517,15 @@ internal sealed class TaskbarBadge : IDisposable
             button.SlotWidth = slotWidth;
             if (mode != BadgeMode.Micro)
                 size.Width = WidthForCurrent(graphics, button.Font, layout.Dpi, slotWidth);
-            // 배지 배경은 색 키로 투명하게 비워 뒤의 작업표시줄 색이 그대로 보이게 한다.
-            // 색 키는 글자·로고·게이지 가장자리의 안티에일리어싱이 작업표시줄 색과 자연스럽게 섞이도록
-            // 실제 작업표시줄 여백 색을 읽어 정한다. 샘플이 잘못돼도 배경은 투명하므로 색이 바뀌지 않는다.
-            var light = IsLightTheme();
-            var backgroundSample = SampleTaskbarColor(location.Value, slotWidth, size.Height, margin);
-            button.SetBackgroundKey(backgroundSample ?? (light ? Color.FromArgb(243, 243, 243) : Color.FromArgb(32, 32, 32)));
             button.SetBounds(location.Value.X - layout.Bounds.X, location.Value.Y - layout.Bounds.Y, size.Width, size.Height);
             using var outline = GlassForm.RoundedRectangle(button.ClientRectangle, layout.Dpi * 8f / 96);
             var previous = button.Region;
             button.Region = new Region(outline);
             previous?.Dispose();
-            // 글자색은 테마 밝기에 맞춘다. 배경은 색 키로 투명하다.
+            // 글자색과 투명 키는 테마 밝기에만 맞춘다. 작업표시줄·배경화면 색은 읽지 않으므로
+            // 배경화면이 바뀌어도 배지 배경은 항상 투명하고 키 색이 변하지 않는다.
+            var light = IsLightTheme();
+            button.SetBackgroundKey(light ? Color.FromArgb(243, 243, 243) : Color.FromArgb(32, 32, 32));
             button.ForeColor = light ? Color.FromArgb(38, 60, 90) : Color.FromArgb(234, 241, 250);
             button.WarningColor = light ? Color.FromArgb(173, 109, 20) : Color.FromArgb(230, 169, 74);
             button.DangerColor = light ? Color.FromArgb(199, 58, 69) : Color.FromArgb(240, 120, 130);
@@ -560,48 +557,6 @@ internal sealed class TaskbarBadge : IDisposable
         else rainbowTimer.Stop();
         // 피크가 시작·종료될 때 즉시 다시 그려 마지막 색이 남지 않게 한다.
         if (button is { IsDisposed: false }) button.Invalidate();
-    }
-
-    /// <summary>
-    /// 배지 위·아래의 작업표시줄 여백 띠에서 색을 넓게 읽어 중간값으로 정한다.
-    /// 배지가 이미 표시 중이어도 자기 자신을 캡처하지 않는다.
-    /// </summary>
-    private static Color? SampleTaskbarColor(Point location, int width, int height, int margin)
-    {
-        var span = Math.Max(1, width);
-        var offset = Math.Max(1, margin / 2);
-        var top = location.Y - offset;
-        var bottom = location.Y + height + offset - 1;
-        try
-        {
-            using var upper = new Bitmap(span, 1);
-            using var lower = new Bitmap(span, 1);
-            using (var graphics = Graphics.FromImage(upper))
-                graphics.CopyFromScreen(location.X, top, 0, 0, new Size(span, 1));
-            using (var graphics = Graphics.FromImage(lower))
-                graphics.CopyFromScreen(location.X, bottom, 0, 0, new Size(span, 1));
-            var colors = new List<Color>(span * 2);
-            var step = Math.Max(1, span / 48);
-            for (var x = 0; x < span; x += step)
-            {
-                colors.Add(upper.GetPixel(x, 0));
-                colors.Add(lower.GetPixel(x, 0));
-            }
-            return Median(colors);
-        }
-        catch (Exception error) when (error is ExternalException or ArgumentException or InvalidOperationException or Win32Exception)
-        {
-            return null;
-        }
-    }
-
-    private static Color Median(List<Color> colors)
-    {
-        static int Pick(List<int> values) => values.OrderBy(value => value).ElementAt(values.Count / 2);
-        return Color.FromArgb(
-            Pick(colors.Select(color => (int)color.R).ToList()),
-            Pick(colors.Select(color => (int)color.G).ToList()),
-            Pick(colors.Select(color => (int)color.B).ToList()));
     }
 
     /// <summary>Windows의 "애니메이션 효과 줄이기" 설정을 존중한다.</summary>
@@ -869,18 +824,17 @@ internal sealed class TaskbarBadge : IDisposable
         internal bool Stale { get; set; }
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
         internal Color DangerColor { get; set; } = Color.FromArgb(199, 58, 69);
-        private readonly Font textFont;
-
-        // 배경을 투명하게 비울 색 키. 작업표시줄 여백 색으로 갱신되어 가장자리 안티에일리어싱이 자연스럽다.
-        private Color backgroundKey = Color.FromArgb(32, 32, 32);
-        private byte windowAlpha = 255;
         internal Color BackgroundKey => backgroundKey;
+        private Color backgroundKey = Color.Black;
+        private byte windowAlpha = 255;
+        private readonly Font textFont;
 
         internal BadgeButton(IntPtr taskbar, int dpi)
         {
             Taskbar = taskbar;
             Dpi = dpi;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
             textFont = new Font("Segoe UI", BadgeFontSize);
             Font = textFont;
             FlatStyle = FlatStyle.Flat;
@@ -905,8 +859,6 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            // 탐색기의 합성 표면에 가려지지 않도록 별도의 계층 표면으로 그리고,
-            // 색 키 픽셀은 투명하게 비워 뒤의 작업표시줄 색이 그대로 보이게 한다.
             ApplyLayeredAttributes(windowAlpha);
         }
 
@@ -930,8 +882,6 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(backgroundKey);
-            // 항상 지금 화면을 직접 그린다. 비트맵을 겹쳐 그리지 않으므로 글자 굵기가 바뀌지 않는다.
-            // 전환 중 내용 교체와 투명도는 타이머가 창 속성으로만 바꾼다.
             DrawContent(e.Graphics, TransitionOffsetY);
         }
 
