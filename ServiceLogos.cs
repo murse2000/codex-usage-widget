@@ -19,6 +19,9 @@ internal static class ServiceLogos
             case "Go":
                 DrawOpenCode(graphics, bounds, color);
                 break;
+            case "Gemini":
+                DrawGemini(graphics, bounds, color);
+                break;
             default:
                 DrawClaude(graphics, bounds, color);
                 break;
@@ -64,6 +67,34 @@ internal static class ServiceLogos
         using var path = new GraphicsPath(FillMode.Alternate);
         path.AddRectangle(new RectangleF(left + 2f * scale, top, 20f * scale, 24f * scale));
         path.AddRectangle(new RectangleF(left + 7f * scale, top + 4.8f * scale, 10f * scale, 14.4f * scale));
+        using var brush = new SolidBrush(color);
+        graphics.FillPath(brush, path);
+    }
+
+    /// <summary>Gemini 마크: 안쪽으로 휘는 네 갈래 반짝임.</summary>
+    private static void DrawGemini(Graphics graphics, RectangleF bounds, Color color)
+    {
+        var centerX = bounds.X + bounds.Width / 2f;
+        var centerY = bounds.Y + bounds.Height / 2f;
+        var rx = bounds.Width * 0.46f;
+        var ry = bounds.Height * 0.46f;
+        var innerX = rx * 0.16f;
+        var innerY = ry * 0.16f;
+        var top = new PointF(centerX, centerY - ry);
+        var right = new PointF(centerX + rx, centerY);
+        var bottom = new PointF(centerX, centerY + ry);
+        var left = new PointF(centerX - rx, centerY);
+        using var path = new GraphicsPath();
+        path.StartFigure();
+        path.AddBezier(top, new PointF(centerX + innerX, centerY - innerY),
+            new PointF(centerX + innerX, centerY - innerY), right);
+        path.AddBezier(right, new PointF(centerX + innerX, centerY + innerY),
+            new PointF(centerX + innerX, centerY + innerY), bottom);
+        path.AddBezier(bottom, new PointF(centerX - innerX, centerY + innerY),
+            new PointF(centerX - innerX, centerY + innerY), left);
+        path.AddBezier(left, new PointF(centerX - innerX, centerY - innerY),
+            new PointF(centerX - innerX, centerY - innerY), top);
+        path.CloseFigure();
         using var brush = new SolidBrush(color);
         graphics.FillPath(brush, path);
     }

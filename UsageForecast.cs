@@ -131,15 +131,30 @@ internal static class UsageForecastCalculator
             "monthly" => "Go 월간",
             _ => $"Go {forecast.Label}"
         },
+        "Gemini" => forecast.Key switch
+        {
+            "rolling" => "Gemini 5시간",
+            "weekly" => "Gemini 주간",
+            _ => $"Gemini {forecast.Label}"
+        },
         _ => $"{forecast.Service} {forecast.Label}"
     };
 
     private static string WindowShort(string service, string key) => key switch
     {
-        "300" or "rolling" => service == "Go" ? "Go 5시간" : "Codex 5시간",
-        "10080" or "weekly" => service == "Go" ? "Go 주간" : "Codex 주간",
-        "monthly" => "Go 월간",
+        "300" or "rolling" => $"{ServiceShort(service)} 5시간",
+        "10080" or "weekly" => $"{ServiceShort(service)} 주간",
+        "monthly" => $"{ServiceShort(service)} 월간",
         _ => "사용량"
+    };
+
+    private static string ServiceShort(string service) => service switch
+    {
+        "Codex" => "Codex",
+        "Claude" => "Claude",
+        "Go" => "Go",
+        "Gemini" => "Gemini",
+        _ => service
     };
 
     private static string FormatWhen(DateTimeOffset value, DateTimeOffset now)

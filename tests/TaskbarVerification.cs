@@ -645,8 +645,9 @@ internal static class TaskbarVerification
         RightClick(button, button.PointToScreen(OpaquePoint(button)));
         menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "위젯 설정").PerformClick();
         menu.Close();
-        Check(form.Visible && form.OwnedForms.Length == 1, "공유 메뉴의 설정 창 열기 실행");
-        form.OwnedForms.Single().Close();
+        var setters = form.OwnedForms.OfType<Form>().Where(owned => owned.GetType().Name == "OpacityPicker").ToArray();
+        Check(form.Visible && setters.Length == 1, "공유 메뉴의 설정 창 열기 실행");
+        setters[0].Close();
     }
 
     private static Point OpaquePoint(Button button)

@@ -75,6 +75,7 @@ internal sealed class UsageForm : GlassForm
     private static readonly Color Accent = Color.FromArgb(18, 137, 105);
     private static readonly Color BrandColor = Color.FromArgb(53, 102, 195);
     private static readonly Color ClaudeColor = Color.FromArgb(217, 119, 87);
+    private static readonly Color GeminiColor = Color.FromArgb(124, 92, 240);
     private const int SectionTop = 31;
     private readonly IconButton refreshButton = new(IconButton.Icon.Refresh);
     private readonly UsageBoard board = new();
@@ -108,6 +109,7 @@ internal sealed class UsageForm : GlassForm
     private IReadOnlyList<GoUsageWindow>? goWindows;
     private UsageSnapshot? codexUsage;
     private IReadOnlyList<ClaudeUsageWindow>? claudeWindows;
+    private IReadOnlyList<GeminiUsageWindow>? geminiWindows;
     private bool codexStale;
     private bool goStale;
     private bool goAuthFailed;
@@ -116,6 +118,10 @@ internal sealed class UsageForm : GlassForm
     private bool claudeAuthFailed;
     private bool claudeNotConfigured;
     private bool claudeRateLimited;
+    private bool geminiStale;
+    private bool geminiAuthFailed;
+    private bool geminiNotConfigured;
+    private bool geminiRateLimited;
     private bool historySaveFailed;
     private volatile bool closing;
     private bool resourcesDisposed;
@@ -310,7 +316,10 @@ internal sealed class UsageForm : GlassForm
             var claudeTask = settings.ShowClaude
                 ? Task.Run(FetchClaude)
                 : Task.FromResult(FetchResult<IReadOnlyList<ClaudeUsageWindow>>.Empty);
-            await Task.WhenAll(codexTask, goTask, claudeTask);
+            var geminiTask = settings.ShowGemini
+                ? Task.Run(FetchGemini)
+                : Task.FromResult(FetchResult<IReadOnlyList<GeminiUsageWindow>>.Empty);
+            await Task.WhenAll(codexTask, goTask, claudeTask, geminiTask);
             if (IsDisposed || closing) return;
 
             var alerts = new List<string>();
@@ -319,11 +328,13 @@ internal sealed class UsageForm : GlassForm
             var goSucceeded = settings.ShowOpenCodeGo && goGeneration == Interlocked.Read(ref goKeyGeneration)
                 && goTask.Result.Value is not null;
             var claudeSucceeded = settings.ShowClaude && claudeTask.Result.Value is not null;
+            var geminiSucceeded = settings.ShowGemini && geminiTask.Result.Value is not null;
             if (settings.ShowCodex) ApplyCodex(codexTask.Result, alerts, alertChanges);
             if (settings.ShowOpenCodeGo && goGeneration == Interlocked.Read(ref goKeyGeneration))
                 ApplyGo(goTask.Result, alerts, alertChanges);
             if (settings.ShowClaude) ApplyClaude(claudeTask.Result);
-            RecordUsageHistory(CaptureHistoryPoints(codexSucceeded, goSucceeded, claudeSucceeded));
+            if (settings.ShowGemini) ApplyGemini(geminiTask.Result, alerts, alertChanges);
+            RecordUsageHistory(CaptureHistoryPoints(codexSucceeded, goSucceeded, claudeSucceeded, geminiSucceeded));
             var forecasts = UpdateForecast();
             var paceAlert = FindPaceAlert(forecasts);
             if (paceAlert is { } pace) alerts.Add(pace.Text);
@@ -339,7 +350,7 @@ internal sealed class UsageForm : GlassForm
                 tray.ShowBalloonTip(10000, "사용량 알림", string.Join("\n", alerts), ToolTipIcon.Warning);
             }
             UpdateTrayText();
-            taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
+            taskbarBadge.Update(TaskbarRows(), AnyServiceStale());
             if (!settingsSaved)
             {
                 status.Text = StatusText() + " · 설정 저장 실패";
@@ -443,6 +454,54 @@ internal sealed class UsageForm : GlassForm
         RenderBoard();
     }
 
+    /// <summary>공식 Antigravity CLI(agy)의 usage 명령으로 Gemini 한도를 읽는다.</summary>
+    private FetchResult<IReadOnlyList<GeminiUsageWindow>> FetchGemini()
+    {
+        try { return new(GeminiUsage.Read(), null); }
+        catch (Exception error) { return new(default, error); }
+    }
+
+    private void ApplyGemini(FetchResult<IReadOnlyList<GeminiUsageWindow>> result,
+        List<string> alerts, List<AlertStateChange> alertChanges)
+    {
+        if (result.Value is { } windows)
+        {
+            geminiWindows = windows;
+            geminiStale = geminiAuthFailed = geminiNotConfigured = geminiRateLimited = false;
+            foreach (var window in windows)
+            {
+                var remaining = 100 - Math.Clamp(window.UsedPercent, 0, 100);
+                var threshold = EvaluateAlert(settings, $"gemini:{window.Key}", remaining, window.ResetsAt, alertChanges);
+                if (threshold > 0) alerts.Add($"Gemini {window.Label} 잔여량이 {threshold}% 미만입니다. (현재 {remaining}%)");
+            }
+        }
+        else if (result.Error is GeminiNotConfiguredException)
+        {
+            geminiWindows = null;
+            geminiNotConfigured = true;
+            geminiAuthFailed = geminiStale = geminiRateLimited = false;
+        }
+        else if (result.Error is GeminiAuthException)
+        {
+            geminiWindows = null;
+            geminiAuthFailed = true;
+            geminiNotConfigured = geminiStale = geminiRateLimited = false;
+        }
+        else if (result.Error is GeminiRateLimitException)
+        {
+            geminiStale = geminiRateLimited = true;
+            geminiAuthFailed = geminiNotConfigured = false;
+        }
+        else if (result.Error is not null)
+        {
+            geminiStale = true;
+            geminiAuthFailed = geminiNotConfigured = geminiRateLimited = false;
+        }
+        RenderBoard();
+    }
+
+    private bool AnyServiceStale() => codexStale || goStale || claudeStale || geminiStale;
+
     private void ApplyCodex(FetchResult<UsageSnapshot> result, List<string> alerts, List<AlertStateChange> alertChanges)
     {
         if (result.Value is { } usage)
@@ -501,9 +560,10 @@ internal sealed class UsageForm : GlassForm
         RenderBoard();
     }
 
-    private IReadOnlyList<UsageHistoryPoint> CaptureHistoryPoints(bool codexSucceeded, bool goSucceeded, bool claudeSucceeded)
+    private IReadOnlyList<UsageHistoryPoint> CaptureHistoryPoints(bool codexSucceeded, bool goSucceeded,
+        bool claudeSucceeded, bool geminiSucceeded = false)
     {
-        var points = new List<UsageHistoryPoint>(8);
+        var points = new List<UsageHistoryPoint>(10);
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (codexSucceeded && codexUsage is { } codex)
         {
@@ -522,6 +582,12 @@ internal sealed class UsageForm : GlassForm
         {
             foreach (var window in claude)
                 points.Add(new UsageHistoryPoint(timestamp, "Claude", window.Key, window.Label,
+                    100 - Math.Clamp(window.UsedPercent, 0, 100), window.ResetsAt));
+        }
+        if (geminiSucceeded && geminiWindows is { } gemini)
+        {
+            foreach (var window in gemini)
+                points.Add(new UsageHistoryPoint(timestamp, "Gemini", window.Key, window.Label,
                     100 - Math.Clamp(window.UsedPercent, 0, 100), window.ResetsAt));
         }
         return points;
@@ -560,7 +626,7 @@ internal sealed class UsageForm : GlassForm
     /// <summary>메인창 카드에 표시할 서비스·한도를 모두 모은다. 순환하지 않는다.</summary>
     private IReadOnlyList<BoardService> BuildBoardServices()
     {
-        var services = new List<BoardService>(3);
+        var services = new List<BoardService>(4);
         if (settings.ShowCodex && codexUsage is { } usage)
         {
             var windows = new[] { usage.Primary, usage.Secondary }.OfType<UsageWindow>()
@@ -585,6 +651,14 @@ internal sealed class UsageForm : GlassForm
                 .ToArray();
             services.Add(new BoardService("OpenCode Go", "Go", Accent, goStale, windows));
         }
+        if (settings.ShowGemini && geminiWindows is { Count: > 0 } gemini)
+        {
+            var windows = gemini
+                .Select(window => new BoardWindow(window.Label, 100 - Math.Clamp(window.UsedPercent, 0, 100),
+                    window.WindowMinutes, window.ResetsAt))
+                .ToArray();
+            services.Add(new BoardService("Gemini", "Antigravity", GeminiColor, geminiStale, windows));
+        }
         return services;
     }
 
@@ -596,7 +670,7 @@ internal sealed class UsageForm : GlassForm
 
     private string StatusText()
     {
-        if (!settings.ShowCodex && !settings.ShowClaude && !settings.ShowOpenCodeGo)
+        if (!settings.ShowCodex && !settings.ShowClaude && !settings.ShowOpenCodeGo && !settings.ShowGemini)
             return "표시할 서비스가 없습니다 · 설정에서 선택";
         var text = "3분마다 갱신 · " + DateTime.Now.ToString("HH:mm");
         if (settings.ShowCodex && codexStale) text += " · Codex 실패";
@@ -610,6 +684,13 @@ internal sealed class UsageForm : GlassForm
         if (settings.ShowOpenCodeGo && goAuthFailed) text += " · Go 키 인증 실패";
         else if (settings.ShowOpenCodeGo && goRateLimited) text += " · Go 요청 제한";
         else if (settings.ShowOpenCodeGo && goStale) text += " · Go 조회 실패";
+        if (settings.ShowGemini)
+        {
+            if (geminiNotConfigured) text += " · Antigravity CLI 설치 필요";
+            else if (geminiAuthFailed) text += " · Gemini 로그인 필요";
+            else if (geminiRateLimited) text += " · Gemini 요청 제한";
+            else if (geminiStale) text += " · Gemini 조회 실패";
+        }
         if (historySaveFailed) text += " · 기록 저장 실패";
         return text;
     }
@@ -629,6 +710,11 @@ internal sealed class UsageForm : GlassForm
             var lowest = windows.OrderBy(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)).First();
             parts.Add($"Go {100 - Math.Clamp(lowest.UsedPercent, 0, 100)}%");
         }
+        if (settings.ShowGemini && geminiWindows is { Count: > 0 } gemini)
+        {
+            var lowest = gemini.OrderBy(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)).First();
+            parts.Add($"Gemini {100 - Math.Clamp(lowest.UsedPercent, 0, 100)}%");
+        }
         tray.Text = parts.Count == 0 ? "Codex 사용량" : "Codex 사용량 · " + string.Join(" · ", parts);
         UpdateTrayIcon();
     }
@@ -647,13 +733,16 @@ internal sealed class UsageForm : GlassForm
             values.AddRange(windows.Select(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)));
         if (settings.ShowClaude && claudeWindows is { Count: > 0 } claude)
             values.AddRange(claude.Select(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)));
+        if (settings.ShowGemini && geminiWindows is { Count: > 0 } gemini)
+            values.AddRange(gemini.Select(window => 100 - Math.Clamp(window.UsedPercent, 0, 100)));
         return values.Count == 0 ? null : values.Min();
     }
 
     /// <summary>표시 중인 서비스가 실패했을 때만 아이콘을 회색으로 바꾼다.</summary>
     private bool TrayStale() => (settings.ShowCodex && codexStale)
         || (settings.ShowClaude && claudeStale)
-        || (settings.ShowOpenCodeGo && goStale);
+        || (settings.ShowOpenCodeGo && goStale)
+        || (settings.ShowGemini && geminiStale);
 
     private void UpdateTrayIcon()
     {
@@ -676,7 +765,7 @@ internal sealed class UsageForm : GlassForm
     {
         UsageForecastSummary? summary = null;
         var forecasts = Array.Empty<UsageForecast>();
-        if (!settings.ShowCodex && !settings.ShowClaude && !settings.ShowOpenCodeGo)
+        if (!settings.ShowCodex && !settings.ShowClaude && !settings.ShowOpenCodeGo && !settings.ShowGemini)
         {
             forecast.Text = string.Empty;
             forecast.AccessibleDescription = string.Empty;
@@ -693,6 +782,7 @@ internal sealed class UsageForm : GlassForm
                     "Codex" => settings.ShowCodex && !codexStale && codexUsage is not null,
                     "Claude" => settings.ShowClaude && !claudeStale && claudeWindows is not null,
                     "Go" => settings.ShowOpenCodeGo && !goStale && goWindows is not null,
+                    "Gemini" => settings.ShowGemini && !geminiStale && geminiWindows is not null,
                     _ => false
                 })
                 .ToArray();
@@ -722,6 +812,7 @@ internal sealed class UsageForm : GlassForm
             {
                 "Codex" => $"codex:{forecast.Key}",
                 "Claude" => $"claude:{forecast.Key}",
+                "Gemini" => $"gemini:{forecast.Key}",
                 _ => $"go:{forecast.Key}"
             };
             if (!settings.AlertPolicies.Get(policyKey).Enabled) continue;
@@ -774,6 +865,15 @@ internal sealed class UsageForm : GlassForm
                 GoBadgeCell(windows, "monthly")
             }));
         }
+        if (settings.ShowGemini && geminiWindows is { Count: > 0 } gemini)
+        {
+            rows.Add(new TaskbarBadge.Row("Gemini", new[]
+            {
+                GeminiBadgeCell(gemini, "rolling"),
+                GeminiBadgeCell(gemini, "weekly"),
+                null
+            }));
+        }
         // 새 알약 배지는 한 서비스의 모든 한도를 한 줄에 넓게 보여주므로 행을 나누지 않는다.
         return rows;
     }
@@ -792,6 +892,13 @@ internal sealed class UsageForm : GlassForm
     private static TaskbarBadge.Cell? ClaudeBadgeCell(IReadOnlyList<ClaudeUsageWindow> windows, string key)
         => windows.Where(window => window.Key == key)
             .Select(window => (TaskbarBadge.Cell?)new TaskbarBadge.Cell(window.Label.Replace(" 한도", "").Replace(" 주간", ""),
+                100 - Math.Clamp(window.UsedPercent, 0, 100),
+                BadgeResetText(window.WindowMinutes, ResetLeft(window.ResetsAt))))
+            .FirstOrDefault();
+
+    private static TaskbarBadge.Cell? GeminiBadgeCell(IReadOnlyList<GeminiUsageWindow> windows, string key)
+        => windows.Where(window => window.Key == key)
+            .Select(window => (TaskbarBadge.Cell?)new TaskbarBadge.Cell(window.Label.Replace(" 한도", ""),
                 100 - Math.Clamp(window.UsedPercent, 0, 100),
                 BadgeResetText(window.WindowMinutes, ResetLeft(window.ResetsAt))))
             .FirstOrDefault();
@@ -1078,8 +1185,8 @@ internal sealed class UsageForm : GlassForm
     }
 
     /// <summary>서비스를 실제로 표시할 수 있는지 확인한다. CLI가 없거나 Go 키가 없으면 선택할 수 없다.</summary>
-    private (bool Codex, bool Claude, bool Go) ServiceAvailability()
-        => (IsCodexCliInstalled(), IsClaudeCliInstalled(), !string.IsNullOrWhiteSpace(goApiKey));
+    private (bool Codex, bool Claude, bool Go, bool Gemini) ServiceAvailability()
+        => (IsCodexCliInstalled(), IsClaudeCliInstalled(), !string.IsNullOrWhiteSpace(goApiKey), GeminiUsage.IsInstalled());
 
     private static bool IsCodexCliInstalled()
     {
@@ -1118,7 +1225,7 @@ internal sealed class UsageForm : GlassForm
         if (OwnedForms.OfType<OpacityPicker>().FirstOrDefault(picker => !picker.IsDisposed) is { } picker)
         {
             var availability = ServiceAvailability();
-            picker.RefreshServiceAvailability(availability.Codex, availability.Claude, availability.Go);
+            picker.RefreshServiceAvailability(availability.Codex, availability.Claude, availability.Go, availability.Gemini);
         }
     }
 
@@ -1157,7 +1264,8 @@ internal sealed class UsageForm : GlassForm
     }
 
     /// <summary>설치되지 않은 서비스와 키가 없는 Go는 표시 서비스에서 고를 수 없게 한다.</summary>
-    private void RefreshServiceMenuAvailability(ToolStripMenuItem codexItem, ToolStripMenuItem claudeItem, ToolStripMenuItem goItem)
+    private void RefreshServiceMenuAvailability(ToolStripMenuItem codexItem, ToolStripMenuItem claudeItem, ToolStripMenuItem goItem,
+        ToolStripMenuItem geminiItem)
     {
         var availability = ServiceAvailability();
         codexItem.Enabled = availability.Codex;
@@ -1166,6 +1274,8 @@ internal sealed class UsageForm : GlassForm
         claudeItem.Text = availability.Claude ? "Claude" : "Claude (CLI 설치 필요)";
         goItem.Enabled = availability.Go;
         goItem.Text = availability.Go ? "OpenCode Go" : "OpenCode Go (API 키 필요)";
+        geminiItem.Enabled = availability.Gemini;
+        geminiItem.Text = availability.Gemini ? "Gemini" : "Gemini (CLI 설치 필요)";
     }
 
     private void BuildTrayMenu()
@@ -1185,10 +1295,13 @@ internal sealed class UsageForm : GlassForm
         claudeItem.CheckedChanged += (_, _) => SetService(claude: claudeItem.Checked);
         var goItem = new ToolStripMenuItem("OpenCode Go") { CheckOnClick = true, Checked = settings.ShowOpenCodeGo };
         goItem.CheckedChanged += (_, _) => SetService(go: goItem.Checked);
-        RefreshServiceMenuAvailability(codexItem, claudeItem, goItem);
+        var geminiItem = new ToolStripMenuItem("Gemini") { CheckOnClick = true, Checked = settings.ShowGemini };
+        geminiItem.CheckedChanged += (_, _) => SetService(gemini: geminiItem.Checked);
+        RefreshServiceMenuAvailability(codexItem, claudeItem, goItem, geminiItem);
         services.DropDownItems.Add(codexItem);
         services.DropDownItems.Add(claudeItem);
         services.DropDownItems.Add(goItem);
+        services.DropDownItems.Add(geminiItem);
         services.DropDownItems.Add(new ToolStripSeparator());
         services.DropDownItems.Add("OpenCode Go API 키…", null, (_, _) => { ShowWidget(); ShowOpacityPicker(); });
         menu.Items.Add(services);
@@ -1228,10 +1341,11 @@ internal sealed class UsageForm : GlassForm
         menu.Opening += (_, _) =>
         {
             toggle.Text = Visible ? "위젯 숨기기" : "위젯 보이기";
-            RefreshServiceMenuAvailability(codexItem, claudeItem, goItem);
+            RefreshServiceMenuAvailability(codexItem, claudeItem, goItem, geminiItem);
             if (codexItem.Checked != settings.ShowCodex) codexItem.Checked = settings.ShowCodex;
             if (claudeItem.Checked != settings.ShowClaude) claudeItem.Checked = settings.ShowClaude;
             if (goItem.Checked != settings.ShowOpenCodeGo) goItem.Checked = settings.ShowOpenCodeGo;
+            if (geminiItem.Checked != settings.ShowGemini) geminiItem.Checked = settings.ShowGemini;
             while (monitors.DropDownItems.Count > 0) monitors.DropDownItems[0].Dispose();
             foreach (var screen in Screen.AllScreens)
             {
@@ -1363,6 +1477,7 @@ internal sealed class UsageForm : GlassForm
         public bool ShowCodex { get; set; } = true;
         public bool ShowClaude { get; set; } = true;
         public bool ShowOpenCodeGo { get; set; } = true;
+        public bool ShowGemini { get; set; } = true;
         public string? OpenCodeGoKey { get; set; }
         public Dictionary<string, AlertState> Alerts { get; set; } = new();
         public Dictionary<string, long> PaceAlerts { get; set; } = new();
@@ -1373,19 +1488,22 @@ internal sealed class UsageForm : GlassForm
         public string? DeclinedUpdateVersion { get; set; }
     }
 
-    private void SetService(bool? codex = null, bool? claude = null, bool? go = null)
+    private void SetService(bool? codex = null, bool? claude = null, bool? go = null, bool? gemini = null)
     {
         var previousCodex = settings.ShowCodex;
         var previousClaude = settings.ShowClaude;
         var previousGo = settings.ShowOpenCodeGo;
+        var previousGemini = settings.ShowGemini;
         if (codex is { } codexValue) settings.ShowCodex = codexValue;
         if (claude is { } claudeValue) settings.ShowClaude = claudeValue;
         if (go is { } goValue) settings.ShowOpenCodeGo = goValue;
+        if (gemini is { } geminiValue) settings.ShowGemini = geminiValue;
         if (!SavePosition())
         {
             settings.ShowCodex = previousCodex;
             settings.ShowClaude = previousClaude;
             settings.ShowOpenCodeGo = previousGo;
+            settings.ShowGemini = previousGemini;
             status.Text = "설정 저장 실패";
             return;
         }
@@ -1394,9 +1512,9 @@ internal sealed class UsageForm : GlassForm
         UpdateForecast();
         FitUsageLayout();
         UpdateTrayText();
-        taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
+        taskbarBadge.Update(TaskbarRows(), AnyServiceStale());
         if ((codex == true && codexUsage is null) || (claude == true && claudeWindows is null)
-            || (go == true && goWindows is null)) _ = RefreshUsageAsync();
+            || (go == true && goWindows is null) || (gemini == true && geminiWindows is null)) _ = RefreshUsageAsync();
     }
 
     private string GoKeyStatusText()
@@ -1457,7 +1575,7 @@ internal sealed class UsageForm : GlassForm
         status.Text = StatusText();
         FitUsageLayout();
         UpdateTrayText();
-        taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
+        taskbarBadge.Update(TaskbarRows(), AnyServiceStale());
         RefreshOpenPickerAvailability();
         return null;
     }
@@ -1491,7 +1609,7 @@ internal sealed class UsageForm : GlassForm
         status.Text = StatusText();
         FitUsageLayout();
         UpdateTrayText();
-        taskbarBadge.Update(TaskbarRows(), codexStale || goStale || claudeStale);
+        taskbarBadge.Update(TaskbarRows(), AnyServiceStale());
         RefreshOpenPickerAvailability();
         return null;
     }
@@ -1572,7 +1690,8 @@ internal sealed class UsageForm : GlassForm
             settings.ShowOpenCodeGo, value => SetService(go: value),
             SaveGoKeyAsync, ClearGoKey, GoKeyStatusText(),
             settings.ShowClaude, value => SetService(claude: value),
-            availability.Codex, availability.Claude, availability.Go);
+            availability.Codex, availability.Claude, availability.Go,
+            settings.ShowGemini, value => SetService(gemini: value), availability.Gemini);
         var area = Screen.FromControl(this).WorkingArea;
         var x = Math.Min(Right - picker.Width, area.Right - picker.Width - 8);
         var y = Bottom + 6;
@@ -1620,6 +1739,7 @@ internal sealed class UsageForm : GlassForm
         private readonly CheckBox codexCheck = new();
         private readonly CheckBox claudeCheck = new();
         private readonly CheckBox goCheck = new();
+        private readonly CheckBox geminiCheck = new();
         private readonly TextBox keyBox = new();
         private readonly Label keyStatusLabel = new();
 
@@ -1627,7 +1747,8 @@ internal sealed class UsageForm : GlassForm
             bool alwaysOnTop, Action<bool> onTopMostChange, bool codexEnabled, Action<bool> onCodexChange,
             bool goEnabled, Action<bool> onGoChange, Func<string, Task<string?>> onSaveKey, Func<string?> onClearKey, string keyStatusText,
             bool claudeEnabled = false, Action<bool>? onClaudeChange = null,
-            bool codexAvailable = true, bool claudeAvailable = true, bool goAvailable = true)
+            bool codexAvailable = true, bool claudeAvailable = true, bool goAvailable = true,
+            bool geminiEnabled = false, Action<bool>? onGeminiChange = null, bool geminiAvailable = true)
         {
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96, 96);
@@ -1744,10 +1865,15 @@ internal sealed class UsageForm : GlassForm
 
             goCheck.Text = "OpenCode Go";
             StyleCheck(goCheck, goEnabled);
-            goCheck.Margin = new Padding(0, 0, 0, 12);
             goCheck.CheckedChanged += (_, _) => onGoChange(goCheck.Checked);
             layout.Controls.Add(goCheck);
-            RefreshServiceAvailability(codexAvailable, claudeAvailable, goAvailable);
+
+            geminiCheck.Text = "Gemini";
+            StyleCheck(geminiCheck, geminiEnabled);
+            geminiCheck.Margin = new Padding(0, 0, 0, 12);
+            if (onGeminiChange is not null) geminiCheck.CheckedChanged += (_, _) => onGeminiChange(geminiCheck.Checked);
+            layout.Controls.Add(geminiCheck);
+            RefreshServiceAvailability(codexAvailable, claudeAvailable, goAvailable, geminiAvailable);
 
             var keyLabel = new Label { Text = "OpenCode Go API 키", Font = new Font("Segoe UI", 8, FontStyle.Bold), ForeColor = Muted,
                 AutoSize = true, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 4) };
@@ -1817,7 +1943,8 @@ internal sealed class UsageForm : GlassForm
         }
 
         /// <summary>CLI가 없거나 Go 키가 없으면 해당 서비스를 고를 수 없게 하고 이유를 붙인다.</summary>
-        internal void RefreshServiceAvailability(bool codexAvailable, bool claudeAvailable, bool goAvailable)
+        internal void RefreshServiceAvailability(bool codexAvailable, bool claudeAvailable, bool goAvailable,
+            bool geminiAvailable = true)
         {
             codexCheck.Enabled = codexAvailable;
             codexCheck.Text = codexAvailable ? "Codex" : "Codex (CLI 설치 필요)";
@@ -1825,6 +1952,8 @@ internal sealed class UsageForm : GlassForm
             claudeCheck.Text = claudeAvailable ? "Claude" : "Claude (CLI 설치 필요)";
             goCheck.Enabled = goAvailable;
             goCheck.Text = goAvailable ? "OpenCode Go" : "OpenCode Go (API 키 필요)";
+            geminiCheck.Enabled = geminiAvailable;
+            geminiCheck.Text = geminiAvailable ? "Gemini" : "Gemini (CLI 설치 필요)";
         }
 
         private static void StyleCheck(CheckBox check, bool value)

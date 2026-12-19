@@ -36,7 +36,7 @@ internal sealed class UsageHistoryForm : GlassForm
             WrapContents = false
         };
         rangeBox.Items.AddRange(new object[] { "24시간", "7일", "30일" });
-        serviceBox.Items.AddRange(new object[] { "전체", "ChatGPT", "Claude", "OpenCode Go" });
+        serviceBox.Items.AddRange(new object[] { "전체", "ChatGPT", "Claude", "OpenCode Go", "Gemini" });
         windowBox.Items.AddRange(new object[] { "전체", "5시간", "주간", "월간" });
         rangeBox.SelectedIndex = 2;
         serviceBox.SelectedIndex = 0;
@@ -118,6 +118,7 @@ internal sealed class UsageHistoryForm : GlassForm
         if (service == 1 && point.Service != "Codex") return false;
         if (service == 2 && point.Service != "Claude") return false;
         if (service == 3 && point.Service != "Go") return false;
+        if (service == 4 && point.Service != "Gemini") return false;
         return windowBox.SelectedIndex switch
         {
             1 => point.Key is "300" or "rolling",
@@ -401,6 +402,12 @@ internal sealed class HistoryChart : Control
             "weekly" => Color.FromArgb(65, 166, 137),
             "monthly" => Color.FromArgb(120, 158, 92),
             _ => WidgetFormStyle.Accent
+        },
+        "Gemini" => segment.Key switch
+        {
+            "rolling" => Color.FromArgb(124, 92, 240),
+            "weekly" => Color.FromArgb(166, 142, 246),
+            _ => Color.FromArgb(97, 74, 196)
         },
         _ => WidgetFormStyle.Muted
     };

@@ -24,7 +24,7 @@ internal sealed class AlertPolicyForm : GlassForm
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(520, 430);
+        ClientSize = new Size(520, 410);
         ForeColor = WidgetFormStyle.TextColor;
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 58, Padding = new Padding(15, 8, 15, 8), BackColor = Color.Transparent };
@@ -73,9 +73,9 @@ internal sealed class AlertPolicyForm : GlassForm
         var table = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 252,
+            Height = 242,
             ColumnCount = 5,
-            RowCount = 6,
+            RowCount = 8,
             Padding = new Padding(15, 4, 15, 4),
             BackColor = Color.Transparent
         };
@@ -91,6 +91,8 @@ internal sealed class AlertPolicyForm : GlassForm
         AddRow(table, "Go 5시간", "go:rolling", draftPolicies);
         AddRow(table, "Go 주간", "go:weekly", draftPolicies);
         AddRow(table, "Go 월간", "go:monthly", draftPolicies);
+        AddRow(table, "Gemini 5시간", "gemini:rolling", draftPolicies);
+        AddRow(table, "Gemini 주간", "gemini:weekly", draftPolicies);
         Controls.Add(table);
 
         var header = WidgetFormStyle.CreateHeader("알림 정책", 520, Close);
@@ -108,13 +110,13 @@ internal sealed class AlertPolicyForm : GlassForm
             Font = new Font("Segoe UI", 8.5f),
             ForeColor = WidgetFormStyle.TextColor,
             BackColor = Color.Transparent,
-            Anchor = AnchorStyles.Left
+            Anchor = AnchorStyles.Top | AnchorStyles.Left
         };
         var enabled = new CheckBox
         {
             Checked = policy.Enabled,
             BackColor = Color.Transparent,
-            Anchor = AnchorStyles.Left
+            Anchor = AnchorStyles.Top | AnchorStyles.Left
         };
         var warning = CreateNumber(policy.WarningPercent, 1, 100);
         var critical = CreateNumber(policy.CriticalPercent, 0, 99);

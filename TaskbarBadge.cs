@@ -699,6 +699,7 @@ internal sealed class TaskbarBadge : IDisposable
     {
         "Codex" => "C",
         "Go" => "G",
+        "Gemini" => "Ge",
         _ => service.Length > 0 ? service[..1] : string.Empty
     };
 

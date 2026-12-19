@@ -83,6 +83,11 @@ internal static class Program
             ClaudeVerification.Run();
             return;
         }
+        if (args.Contains("--gemini"))
+        {
+            GeminiVerification.Run(args.Contains("--live"));
+            return;
+        }
         if (args.Contains("--alert-policy"))
         {
             AlertPolicyVerification.Run();
@@ -168,6 +173,7 @@ internal static class Program
                 }
                 CheckServiceVisibility(form);
                 CheckClaudeRows(form);
+                CheckGeminiRows(form);
                 CheckSparseTaskbarColumns(form);
                 CheckHistoryIntegration(form);
                 CheckAlertPolicyIntegration(form);
@@ -213,6 +219,8 @@ internal static class Program
         }
         FormType.GetField("claudeWindows", Private)!.SetValue(form, null);
         FormType.GetField("claudeStale", Private)!.SetValue(form, false);
+        FormType.GetField("geminiWindows", Private)!.SetValue(form, null);
+        FormType.GetField("geminiStale", Private)!.SetValue(form, false);
         FormType.GetMethod("RenderBoard", Private)!.Invoke(form, null);
         Fit(form);
     }
@@ -493,6 +501,62 @@ internal static class Program
         SetState(form, 2, 3);
     }
 
+    private static void CheckGeminiRows(Form form)
+    {
+        var settings = FormType.GetField("settings", Private)!.GetValue(form)!;
+        var showGemini = settings.GetType().GetProperty("ShowGemini")!;
+        var showGeminiValue = (bool)showGemini.GetValue(settings)!;
+
+        SetClaudeWindows(form, 42, 17);
+        SetGeminiWindows(form, 18, 34);
+        showGemini.SetValue(settings, true);
+        Render(form);
+
+        var gemini = Board(form).Services.SingleOrDefault(service => service.Name == "Gemini");
+        Check(gemini is { Windows.Count: 2 }, "Gemini 한도 카드 생성");
+        Check(gemini!.Windows[0].Label == "5시간 한도" && gemini.Windows[0].Remaining == 82,
+            "Gemini 잔여량과 한도 이름 표시");
+        Check(gemini.Windows[1].Label == "주간 한도" && gemini.Windows[1].Remaining == 66, "Gemini 주간 한도 표시");
+        Check(gemini.Subtitle == "Antigravity", "Gemini 카드 출처 표시");
+        Check(Board(form).Services.Any(service => service.Name == "Claude"), "Gemini 표시 중에도 Claude 카드 유지");
+        var rows = TaskbarRows(form).Cast<TaskbarBadge.Row>().ToArray();
+        Check(rows.Any(row => row.Service == "Gemini" && row.Cells[0] is not null && row.Cells[1] is not null),
+            "작업표시줄 Gemini 한도 행");
+        var points = ((IEnumerable)FormType.GetMethod("CaptureHistoryPoints", Private)!
+                .Invoke(form, new object[] { true, true, false, true })!)
+            .Cast<UsageHistoryPoint>().ToArray();
+        Check(points.Count(point => point.Service == "Gemini") == 2, "Gemini 히스토리 포인트 생성");
+        SaveImage(form, "main-gemini.png");
+
+        showGemini.SetValue(settings, false);
+        Render(form);
+        Check(Board(form).Services.All(service => service.Name != "Gemini"), "Gemini 표시를 끄면 카드에서 제외");
+
+        showGemini.SetValue(settings, showGeminiValue);
+        FormType.GetField("geminiWindows", Private)!.SetValue(form, null);
+        FormType.GetField("claudeWindows", Private)!.SetValue(form, null);
+        Render(form);
+        SetState(form, 2, 3);
+    }
+
+    private static void SetGeminiWindows(Form form, int rollingUsed, int weeklyUsed)
+    {
+        var type = App.GetType("CodexUsageWidget.GeminiUsageWindow")!;
+        var now = DateTimeOffset.UtcNow;
+        var list = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(type))!;
+        var add = list.GetType().GetMethod("Add")!;
+        add.Invoke(list, new[]
+        {
+            Activator.CreateInstance(type, new object[] { "rolling", "5시간 한도", rollingUsed, 300, now.AddHours(3).ToUnixTimeSeconds() })
+        });
+        add.Invoke(list, new[]
+        {
+            Activator.CreateInstance(type, new object[] { "weekly", "주간 한도", weeklyUsed, 10080, now.AddDays(4).ToUnixTimeSeconds() })
+        });
+        FormType.GetField("geminiWindows", Private)!.SetValue(form, list);
+        FormType.GetField("geminiStale", Private)!.SetValue(form, false);
+    }
+
     private static void CheckSparseTaskbarColumns(Form form)
     {
         var settings = FormType.GetField("settings", Private)!.GetValue(form)!;
@@ -529,7 +593,7 @@ internal static class Program
         SetState(form, 2, 3);
         var capture = FormType.GetMethod("CaptureHistoryPoints", Private)
             ?? throw new InvalidOperationException("CaptureHistoryPoints not found");
-        var points = ((IEnumerable)capture.Invoke(form, new object[] { true, true, false })!).Cast<UsageHistoryPoint>().ToArray();
+        var points = ((IEnumerable)capture.Invoke(form, new object[] { true, true, false, false })!).Cast<UsageHistoryPoint>().ToArray();
         Check(points.Length == 5, "Codex·Go 성공 사용량을 히스토리 포인트로 변환");
         Check(points.All(point => point.Remaining is >= 0 and <= 100), "히스토리 잔여량 범위");
         FormType.GetMethod("RecordUsageHistory", Private)!.Invoke(form, new object[] { points });
@@ -599,6 +663,7 @@ internal static class Program
         var codexAvailable = Item(1);
         var claudeAvailable = Item(2);
         var goAvailable = Item(3);
+        var geminiAvailable = Item(4);
 
         var services = form.ContextMenuStrip!.Items.OfType<ToolStripMenuItem>()
             .Single(item => item.Text == "표시 서비스");
@@ -609,6 +674,8 @@ internal static class Program
             && items[1].Text == (claudeAvailable ? "Claude" : "Claude (CLI 설치 필요)"), "트레이 Claude 메뉴 설치 여부 반영");
         Check(items[2].Enabled == goAvailable
             && items[2].Text == (goAvailable ? "OpenCode Go" : "OpenCode Go (API 키 필요)"), "트레이 Go 메뉴 API 키 여부 반영");
+        Check(items[3].Enabled == geminiAvailable
+            && items[3].Text == (geminiAvailable ? "Gemini" : "Gemini (CLI 설치 필요)"), "트레이 Gemini 메뉴 설치 여부 반영");
 
         var pickerType = FormType.GetNestedType("OpacityPicker", BindingFlags.NonPublic)!;
         object[] PickerArgs(bool available) => new object[]
@@ -621,7 +688,8 @@ internal static class Program
             (Func<string?>)(() => null),
             "상태",
             true, (Action<bool>)(_ => { }),
-            available, available, available
+            available, available, available,
+            true, (Action<bool>)(_ => { }), available
         };
 
         using (var picker = (Form)Activator.CreateInstance(pickerType, PickerArgs(false))!)
@@ -632,9 +700,11 @@ internal static class Program
             var codex = layout.Controls.OfType<CheckBox>().Single(check => check.Text.StartsWith("Codex", StringComparison.Ordinal));
             var claude = layout.Controls.OfType<CheckBox>().Single(check => check.Text.StartsWith("Claude", StringComparison.Ordinal));
             var go = layout.Controls.OfType<CheckBox>().Single(check => check.Text.StartsWith("OpenCode Go", StringComparison.Ordinal));
+            var gemini = layout.Controls.OfType<CheckBox>().Single(check => check.Text.StartsWith("Gemini", StringComparison.Ordinal));
             Check(!codex.Enabled && codex.Text.Contains("CLI 설치 필요", StringComparison.Ordinal), "설정 Codex CLI 없을 때 비활성화");
             Check(!claude.Enabled && claude.Text.Contains("CLI 설치 필요", StringComparison.Ordinal), "설정 Claude CLI 없을 때 비활성화");
             Check(!go.Enabled && go.Text.Contains("API 키 필요", StringComparison.Ordinal), "설정 Go 키 없을 때 비활성화");
+            Check(!gemini.Enabled && gemini.Text.Contains("CLI 설치 필요", StringComparison.Ordinal), "설정 Gemini CLI 없을 때 비활성화");
             picker.Close();
         }
 
@@ -646,7 +716,8 @@ internal static class Program
             var codex = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "Codex");
             var claude = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "Claude");
             var go = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "OpenCode Go");
-            Check(codex.Enabled && claude.Enabled && go.Enabled, "설치·키가 있으면 서비스 선택 가능");
+            var gemini = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "Gemini");
+            Check(codex.Enabled && claude.Enabled && go.Enabled && gemini.Enabled, "설치·키가 있으면 서비스 선택 가능");
             picker.Close();
         }
     }
@@ -661,6 +732,7 @@ internal static class Program
             var codexEnabled = true;
             var goEnabled = true;
             var claudeEnabled = true;
+            var geminiEnabled = true;
             var cleared = false;
             using var picker = (Form)Activator.CreateInstance(type, new object[]
             {
@@ -672,7 +744,8 @@ internal static class Program
                 (Func<string?>)(() => { cleared = true; return null; }),
                 "키 없음 · OpenCode Go 숨김",
                 true, (Action<bool>)(value => claudeEnabled = value),
-                true, true, true
+                true, true, true,
+                true, (Action<bool>)(value => geminiEnabled = value), true
             })!;
             picker.Location = new Point(owner.Left, owner.Top);
             picker.Show(owner);
@@ -702,11 +775,12 @@ internal static class Program
                 var codex = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "Codex");
                 var claude = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "Claude");
                 var go = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "OpenCode Go");
+                var gemini = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "Gemini");
                 var keyBox = layout.Controls.OfType<TextBox>().Single();
                 var keyButtons = layout.Controls.OfType<FlowLayoutPanel>().Single(panel => panel != layout);
                 Check(slider.Bottom + slider.Margin.Bottom <= topMost.Top && topMost.Bottom + topMost.Margin.Bottom <= startup.Top,
                     "슬라이더와 체크박스 겹침 없음");
-                foreach (var checkbox in new[] { startup, topMost, codex, claude, go })
+                foreach (var checkbox in new[] { startup, topMost, codex, claude, go, gemini })
                 {
                     var preferred = checkbox.GetPreferredSize(Size.Empty);
                     Check(checkbox.Width >= preferred.Width && checkbox.Height >= preferred.Height, "체크박스 문구·높이 확보");
@@ -730,6 +804,9 @@ internal static class Program
                 claude.Checked = false;
                 Check(!claudeEnabled, "Claude 표시 체크 이벤트 유지");
                 claude.Checked = true;
+                gemini.Checked = false;
+                Check(!geminiEnabled, "Gemini 표시 체크 이벤트 유지");
+                gemini.Checked = true;
                 codex.Checked = false;
                 Check(!codexEnabled, "Codex 표시 체크 이벤트 유지");
                 codex.Checked = true;
@@ -833,6 +910,7 @@ internal static class Program
         Check((bool)settingsType.GetProperty("ShowCodex")!.GetValue(oldSettings)!, "기존 설정에는 Codex 표시 기본값 유지");
         Check((bool)settingsType.GetProperty("ShowClaude")!.GetValue(oldSettings)!, "기존 설정에는 Claude 표시 기본값 유지");
         Check((bool)settingsType.GetProperty("ShowOpenCodeGo")!.GetValue(oldSettings)!, "기존 설정에는 OpenCode Go 표시 기본값 유지");
+        Check((bool)settingsType.GetProperty("ShowGemini")!.GetValue(oldSettings)!, "기존 설정에는 Gemini 표시 기본값 유지");
         Check(settingsType.GetProperty("OpenCodeGoKey")!.GetValue(oldSettings) is null, "기존 설정에는 API 키 없음");
         Check(form.Region is { } region && !region.IsVisible(0, 0) && region.IsVisible(form.ClientSize.Width / 2, form.ClientSize.Height / 2), "메인 창 둥근 모서리와 클릭 영역");
         var header = form.Controls.OfType<Panel>().First();
@@ -841,7 +919,8 @@ internal static class Program
         Check(form.BackColor.GetBrightness() > 0.8 && Board(form).Width > 0 && Status(form).ForeColor.GetBrightness() < 0.5, "밝은 배경과 짙은 글자 색상");
         var previous = form.TopMost;
         FormType.GetMethod("ShowOpacityPicker", Private)!.Invoke(form, null);
-        using var picker = form.OwnedForms.Single();
+        var pickerType = FormType.GetNestedType("OpacityPicker", BindingFlags.NonPublic)!;
+        using var picker = form.OwnedForms.Single(ownedForm => ownedForm.GetType() == pickerType);
         var check = picker.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<CheckBox>().Single(control => control.Text == "항상 위");
         check.Checked = true;
         check.Checked = false;
@@ -858,7 +937,8 @@ internal static class Program
         var owned = form.OwnedForms.Length;
         FormType.GetMethod("ShowOpacityPicker", Private)!.Invoke(form, null);
         Check(form.OwnedForms.Length == owned, "설정 창 중복 열기 방지");
-        Check(ReferenceEquals(form.OwnedForms.Single(), picker), "중복 요청 시 기존 설정 창 유지");
+        Check(ReferenceEquals(form.OwnedForms.Single(ownedForm => ownedForm.GetType() == pickerType), picker),
+            "중복 요청 시 기존 설정 창 유지");
         picker.Close();
     }
 

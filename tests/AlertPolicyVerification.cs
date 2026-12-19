@@ -83,10 +83,18 @@ internal static class AlertPolicyVerification
         {
             form.Show();
             Application.DoEvents();
-            Check(form.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<NumericUpDown>().Count() == 15,
-                "다섯 구간의 경고·위험·반복 설정");
-            Check(form.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<CheckBox>().Count() == 5,
+            var table = form.Controls.OfType<TableLayoutPanel>().Single();
+            Check(table.Controls.OfType<NumericUpDown>().Count() == 21,
+                "일곱 구간의 경고·위험·반복 설정");
+            Check(table.Controls.OfType<CheckBox>().Count() == 7,
                 "구간별 알림 사용 여부");
+            Check(table.Controls.OfType<Label>().Any(label => label.Text == "Gemini 5시간")
+                && table.Controls.OfType<Label>().Any(label => label.Text == "Gemini 주간"),
+                "Gemini 알림 정책 구간 표시");
+            var geminiRow = table.Controls.OfType<Label>().Single(label => label.Text == "Gemini 주간");
+            var geminiCells = table.Controls.Cast<Control>().Where(cell => table.GetRow(cell) == table.GetRow(geminiRow)).ToArray();
+            Check(geminiCells.Length == 5 && geminiCells.Max(cell => cell.Top) - geminiCells.Min(cell => cell.Top) <= 4,
+                "Gemini 주간 행 컨트롤 정렬");
             var quietPanel = form.Controls.OfType<Panel>().Single(panel => panel.Controls.OfType<CheckBox>()
                 .Any(check => check.Text == "방해 금지 사용"));
             Check(quietPanel.Controls.Cast<Control>().All(control => control.Left >= quietPanel.Padding.Left
