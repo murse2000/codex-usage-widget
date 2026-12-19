@@ -82,6 +82,7 @@ internal static class TaskbarVerification
             "아이콘 사이 가장 넓은 빈 공간 계산");
         using (var measure = Graphics.FromHwnd(IntPtr.Zero))
         using (var font = new Font("Segoe UI", 8.5f))
+        using (var boldFont = new Font("Segoe UI", 8.5f, FontStyle.Bold))
         {
             var tableRows = Rows(
                 ("Codex", new object?[] { Cell("5시간", 73, "(245분)"), Cell("주간", 54, "(59시간)"), null }),
@@ -91,14 +92,14 @@ internal static class TaskbarVerification
             int Width(string mode)
             {
                 var layout = measureTable.Invoke(null,
-                    new object[] { measure, font, tableRows, false, 40, 96, Enum.Parse(modeType, mode) })!;
+                    new object[] { measure, font, tableRows, false, 40, 96, Enum.Parse(modeType, mode), boldFont })!;
                 return (int)layout.GetType().GetProperty("Width")!.GetValue(layout)!;
             }
             Check(Width("Full") > Width("Compact") && Width("Compact") > Width("Values"), "공간이 좁을수록 좁은 표시 단계 선택");
             var weeklyOnly = Rows(("Gemini", new object?[] { null, Cell("주간", 100, "(6일 23시간)"), null }));
             var firstColumnOnly = Rows(("Gemini", new object?[] { Cell("주간", 100, "(6일 23시간)"), null, null }));
             object MeasureRow(object rows) => measureTable.Invoke(null,
-                new object[] { measure, font, rows, false, 8, 96, Enum.Parse(modeType, "Full") })!;
+                new object[] { measure, font, rows, false, 8, 96, Enum.Parse(modeType, "Full"), boldFont })!;
             var weeklyLayout = MeasureRow(weeklyOnly);
             var firstColumnLayout = MeasureRow(firstColumnOnly);
             var weeklyBlocks = (int[])weeklyLayout.GetType().GetProperty("BlockWidths")!.GetValue(weeklyLayout)!;
@@ -107,10 +108,9 @@ internal static class TaskbarVerification
             Check(weeklyBlocks[0] == 0, "비어 있는 선행 열의 게이지 폭 0");
             Check(weeklyWidth == firstColumnWidth, "주간 한도만 있어도 빈 선행 열이 아이콘과 내용을 떨어뜨리지 않음");
             var measureMicro = Badge.GetMethod("MeasureMicro", Flags)!;
-            object MeasureMicro(bool isStale) => measureMicro.Invoke(null,
-                measureMicro.GetParameters().Length == 4
-                    ? new object[] { measure, font, tableRows, 96 }
-                    : new object[] { measure, font, tableRows, 96, isStale })!;
+            object MeasureMicro(bool isStale) => microWithFont(measureMicro, isStale);
+            object microWithFont(System.Reflection.MethodInfo method, bool isStale) => method.Invoke(null,
+                new object[] { measure, font, tableRows, 96, isStale, boldFont })!;
             var micro = MeasureMicro(false);
             var microWidth = (int)micro.GetType().GetProperty("Width", Flags)!.GetValue(micro)!;
             var microLines = ((System.Collections.IEnumerable)micro.GetType().GetProperty("Lines", Flags)!.GetValue(micro)!)
@@ -155,6 +155,8 @@ internal static class TaskbarVerification
         var button = Button(badge)!;
         VerifyQueryDiagnostics(badge);
         Check(ReferenceEquals(button.ContextMenuStrip, menu), "작업표시줄 버튼에 공유 메뉴 연결");
+        Check(!button.Font.Bold, "배지 이름·남은 시간은 보통 굵기");
+        Check(((Font)button.GetType().GetProperty("ValueFont", Flags)!.GetValue(button)!).Bold, "배지 잔여율은 굵게");
         var probe = Badge.GetMethod("ReadLayout", Flags)!.Invoke(null, new object?[] { testScreen.DeviceName })!;
         Check(!(bool)probe.GetType().GetProperty("Transient")!.GetValue(probe)!, "작업표시줄 레이아웃 조회 가능 상태");
         var layout = probe.GetType().GetProperty("Layout")!.GetValue(probe)
@@ -363,11 +365,12 @@ internal static class TaskbarVerification
         var buttonType = Badge.GetNestedType("BadgeButton", Flags)!;
         using var measure = Graphics.FromHwnd(IntPtr.Zero);
         using var font = new Font("Segoe UI", 8.5f);
+        using var boldFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
         var rows = Rows(
             ("Codex", new object?[] { Cell("5시간", 5, "(1분)"), null, Cell("월간", 5, "(1일)") }));
         var mode = Enum.Parse(Badge.GetNestedType("BadgeMode", Flags)!, "Full");
         var left = dpi * 8 / 96;
-        var table = Badge.GetMethod("MeasureTable", Flags)!.Invoke(null, new object[] { measure, font, rows, false, left, dpi, mode })!;
+        var table = Badge.GetMethod("MeasureTable", Flags)!.Invoke(null, new object[] { measure, font, rows, false, left, dpi, mode, boldFont })!;
         var width = (int)table.GetType().GetProperty("Width", Flags)!.GetValue(table)!;
         var height = (int)table.GetType().GetProperty("Height", Flags)!.GetValue(table)!;
         var pillHeight = (int)table.GetType().GetProperty("PillHeight", Flags)!.GetValue(table)!;
@@ -379,6 +382,8 @@ internal static class TaskbarVerification
         button.ForeColor = Color.White;
         button.Size = new Size(width, height);
         button.Visible = false;
+        Check(!button.Font.Bold && ((Font)button.GetType().GetProperty("ValueFont", Flags)!.GetValue(button)!).Bold,
+            "렌더링에서 잔여율만 굵은 글꼴 사용");
         using var image = new Bitmap(width, height);
         button.DrawToBitmap(image, button.ClientRectangle);
         var black = 0;

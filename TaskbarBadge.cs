@@ -324,7 +324,7 @@ internal sealed class TaskbarBadge : IDisposable
                     using var context = new DpiContext(current.Taskbar);
                     using var graphics = current.CreateGraphics();
                     var oldWidth = current.Width;
-                    var newWidth = WidthForRow(graphics, current.Font, current.Dpi, rows[next], current.SlotWidth);
+                    var newWidth = WidthForRow(graphics, current.Font, current.ValueFont, current.Dpi, rows[next], current.SlotWidth);
                     // 내용은 아직 바꾸지 않는다. 투명도가 가장 낮아지는 순간에 교체한다.
                     pendingService = rows[next].Service;
                     transitionSwapped = false;
@@ -492,7 +492,7 @@ internal sealed class TaskbarBadge : IDisposable
                 foreach (var candidate in new[] { BadgeMode.Full, BadgeMode.Compact, BadgeMode.Values })
                 {
                     if (candidate == BadgeMode.Values && split) continue;
-                    var measured = MeasureTable(graphics, button.Font, rows, stale, left, layout.Dpi, candidate);
+                    var measured = MeasureTable(graphics, button.Font, rows, stale, left, layout.Dpi, candidate, button.ValueFont);
                     if (measured.Width + margin > free) continue;
                     mode = candidate;
                     chosen = measured;
@@ -505,7 +505,7 @@ internal sealed class TaskbarBadge : IDisposable
                 else
                 {
                     // 그래도 자리가 없으면 서비스별 최저 잔여량만 남긴다.
-                    var micro = MeasureMicro(graphics, button.Font, rows, layout.Dpi, stale);
+                    var micro = MeasureMicro(graphics, button.Font, rows, layout.Dpi, stale, button.ValueFont);
                     if (micro.Lines.Count == 0 || micro.Width + margin > free) { button.Visible = false; return; }
                     mode = BadgeMode.Micro;
                     size = new Size(micro.Width, Math.Min(available, micro.Height));
@@ -516,7 +516,7 @@ internal sealed class TaskbarBadge : IDisposable
             var slotWidth = size.Width;
             button.SlotWidth = slotWidth;
             if (mode != BadgeMode.Micro)
-                size.Width = WidthForCurrent(graphics, button.Font, layout.Dpi, slotWidth);
+                size.Width = WidthForCurrent(graphics, button.Font, button.ValueFont, layout.Dpi, slotWidth);
             button.SetBounds(location.Value.X - layout.Bounds.X, location.Value.Y - layout.Bounds.Y, size.Width, size.Height);
             using var outline = GlassForm.RoundedRectangle(button.ClientRectangle, layout.Dpi * 8f / 96);
             var previous = button.Region;
@@ -591,9 +591,11 @@ internal sealed class TaskbarBadge : IDisposable
     /// 서비스 이름, 구간 이름, 남은 비율, 초기화까지 남은 시간을 열로 맞춰 그리기 위한 크기를 계산한다.
     /// 열마다 가장 넓은 칸을 기준으로 하므로 줄이 달라도 같은 열 위치를 쓰고, 구간별로 남는 여백은 생기지 않는다.
     /// </summary>
-    private static TableLayout MeasureTable(Graphics graphics, Font font, IReadOnlyList<Row> rows, bool stale, int left, int dpi, BadgeMode mode)
+    private static TableLayout MeasureTable(Graphics graphics, Font font, IReadOnlyList<Row> rows, bool stale, int left, int dpi,
+        BadgeMode mode, Font? valueFont = null)
     {
         var scale = dpi / 96f;
+        var boldFont = valueFont ?? font;
         var gap = Math.Max(4, (int)Math.Round(10 * scale));
         var halfGap = Math.Max(3, (int)Math.Round(5 * scale));
         var showLabels = mode != BadgeMode.Values;
@@ -620,7 +622,7 @@ internal sealed class TaskbarBadge : IDisposable
                 if (cell is null) continue;
                 usedColumns[index] = true;
                 if (showLabels) labelWidths[index] = Math.Max(labelWidths[index], Measure(graphics, cell.ShortLabel, font).Width);
-                valueWidths[index] = Math.Max(valueWidths[index], Measure(graphics, ValueText(cell.Remaining, stale), font).Width);
+                valueWidths[index] = Math.Max(valueWidths[index], Measure(graphics, ValueText(cell.Remaining, stale), boldFont).Width);
                 if (showTimes) timeWidths[index] = Math.Max(timeWidths[index], Measure(graphics, cell.ShortReset, font).Width);
             }
         }
@@ -645,17 +647,17 @@ internal sealed class TaskbarBadge : IDisposable
     }
 
     /// <summary>현재 서비스의 한도 수에 맞춘 배지 너비. 예약된 최대 너비는 넘지 않는다.</summary>
-    private int WidthForCurrent(Graphics graphics, Font font, int dpi, int maxWidth)
+    private int WidthForCurrent(Graphics graphics, Font font, Font valueFont, int dpi, int maxWidth)
     {
         if (rows.Count == 0) return maxWidth;
         var row = rows[Math.Clamp(currentRow, 0, rows.Count - 1)];
-        return WidthForRow(graphics, font, dpi, row, maxWidth);
+        return WidthForRow(graphics, font, valueFont, dpi, row, maxWidth);
     }
 
-    private int WidthForRow(Graphics graphics, Font font, int dpi, Row row, int maxWidth)
+    private int WidthForRow(Graphics graphics, Font font, Font valueFont, int dpi, Row row, int maxWidth)
     {
         var left = dpi * 8 / 96;
-        var table = MeasureTable(graphics, font, new[] { row }, stale, left, dpi, mode);
+        var table = MeasureTable(graphics, font, new[] { row }, stale, left, dpi, mode, valueFont);
         return Math.Min(maxWidth, Math.Max(dpi * 64 / 96, table.Width));
     }
 
@@ -664,21 +666,27 @@ internal sealed class TaskbarBadge : IDisposable
         internal string Text => $"{Tag}{Remaining}%{(Stale ? " !" : "")}";
     }
 
-    private sealed record MicroLayout(int Width, int Height, int LineHeight, int TextWidth, int LeftPad, List<MicroLine> Lines);
+    private sealed record MicroLayout(int Width, int Height, int LineHeight, int TextWidth, int LeftPad, List<MicroLine> Lines,
+        int[] TagWidths);
 
     /// <summary>
     /// 아주 좁은 빈 공간에서는 서비스별로 가장 적게 남은 구간 하나만 "C 46 / G 27"처럼 표시한다.
     /// 한 서비스가 두 줄로 나뉜 경우(이름 없는 줄)는 앞 줄에 합쳐 최저값을 쓴다.
     /// </summary>
-    private static MicroLayout MeasureMicro(Graphics graphics, Font font, IReadOnlyList<Row> rows, int dpi, bool stale)
+    private static MicroLayout MeasureMicro(Graphics graphics, Font font, IReadOnlyList<Row> rows, int dpi, bool stale,
+        Font? valueFont = null)
     {
         var scale = dpi / 96f;
+        var boldFont = valueFont ?? font;
         var lines = MicroLines(rows, stale);
-        var textWidth = lines.Count == 0 ? 0 : lines.Max(line => Measure(graphics, line.Text, font).Width);
+        var tagWidths = lines.Select(line => string.IsNullOrEmpty(line.Tag) ? 0 : Measure(graphics, line.Tag, font).Width).ToArray();
+        var lineWidths = lines.Select((line, index) => tagWidths[index]
+            + Measure(graphics, ValueText(line.Remaining, line.Stale), boldFont).Width).ToArray();
+        var textWidth = lineWidths.Length == 0 ? 0 : lineWidths.Max();
         var leftPad = Math.Max(2, (int)Math.Round(4 * scale));
         var lineHeight = Math.Max(1, Measure(graphics, "Ag", font).Height);
         var height = lines.Count * lineHeight + (int)Math.Round(4 * scale);
-        return new(textWidth + leftPad * 2, height, lineHeight, textWidth, leftPad, lines);
+        return new(textWidth + leftPad * 2, height, lineHeight, textWidth, leftPad, lines, tagWidths);
     }
 
     private static List<MicroLine> MicroLines(IReadOnlyList<Row> rows, bool stale)
@@ -832,6 +840,8 @@ internal sealed class TaskbarBadge : IDisposable
         private Color backgroundKey = Color.Black;
         private byte windowAlpha = 255;
         private readonly Font textFont;
+        private readonly Font valueFont;
+        internal Font ValueFont => valueFont;
 
         internal BadgeButton(IntPtr taskbar, int dpi)
         {
@@ -840,6 +850,7 @@ internal sealed class TaskbarBadge : IDisposable
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
                 | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
             textFont = new Font("Segoe UI", BadgeFontSize);
+            valueFont = new Font("Segoe UI", BadgeFontSize, FontStyle.Bold);
             Font = textFont;
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
@@ -901,17 +912,18 @@ internal sealed class TaskbarBadge : IDisposable
             }
             if (Mode == BadgeMode.Micro)
             {
-                var micro = MeasureMicro(graphics, Font, Rows, Dpi, Stale);
+                var micro = MeasureMicro(graphics, Font, Rows, Dpi, Stale, ValueFont);
                 var microTop = (Height - micro.Lines.Count * micro.LineHeight) / 2 + offsetY;
                 var microFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
                 for (var index = 0; index < micro.Lines.Count; index++)
-                    DrawMicroLine(graphics, micro.Lines[index], micro.LeftPad, microTop + index * micro.LineHeight, micro.TextWidth, micro.LineHeight, microFlags);
+                    DrawMicroLine(graphics, micro.Lines[index], micro.TagWidths[index], micro.LeftPad,
+                        microTop + index * micro.LineHeight, micro.TextWidth, micro.LineHeight, microFlags);
                 return;
             }
 
             var currentIndex = Math.Clamp(CurrentIndex, 0, Rows.Count - 1);
             var row = Rows[currentIndex];
-            var table = MeasureTable(graphics, Font, new[] { row }, Stale, left, Dpi, Mode);
+            var table = MeasureTable(graphics, Font, new[] { row }, Stale, left, Dpi, Mode, ValueFont);
             var pillTop = (Height - table.PillHeight) / 2 + offsetY;
             var pillFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
@@ -933,10 +945,23 @@ internal sealed class TaskbarBadge : IDisposable
                     var pill = new RectangleF(x, pillTop, table.BlockWidths[block], table.PillHeight);
                     DrawPillGauge(graphics, pill, cell.Remaining);
                     var textHeight = Math.Max(1, table.PillHeight - Math.Max(6, Dpi * 8 / 96));
-                    DrawPillText(graphics, PillText(cell, table),
-                        new Rectangle((int)pill.X + 1, (int)pill.Y + 1,
-                            Math.Max(1, table.BlockWidths[block] - 2), textHeight),
-                        pillFlags);
+                    var textTop = (int)pill.Y + 1;
+                    var textX = (int)pill.X + 1;
+                    if (table.ShowLabels)
+                    {
+                        DrawPillText(graphics, cell.ShortLabel, Font,
+                            new Rectangle(textX, textTop, Math.Max(1, table.LabelWidths[block]), textHeight), pillFlags);
+                        textX += table.LabelWidths[block] + table.HalfGap;
+                    }
+                    DrawPillText(graphics, ValueText(cell.Remaining, Stale), ValueFont,
+                        new Rectangle(textX, textTop, Math.Max(1, table.ValueWidths[block]), textHeight), pillFlags);
+                    textX += table.ValueWidths[block];
+                    if (table.ShowTimes)
+                    {
+                        textX += table.HalfGap;
+                        DrawPillText(graphics, cell.ShortReset, Font,
+                            new Rectangle(textX, textTop, Math.Max(1, table.TimeWidths[block]), textHeight), pillFlags);
+                    }
                 }
                 x += table.BlockWidths[block] + table.Gap;
             }
@@ -989,6 +1014,7 @@ internal sealed class TaskbarBadge : IDisposable
             if (disposing)
             {
                 textFont.Dispose();
+                valueFont.Dispose();
             }
         }
 
@@ -1024,37 +1050,33 @@ internal sealed class TaskbarBadge : IDisposable
             }
         }
 
-        /// <summary>진행 바 위쪽에 이름·잔여 비율·남은 시간을 쓴다.</summary>
-        private void DrawPillText(Graphics graphics, string text, Rectangle bounds, TextFormatFlags flags)
-            => TextRenderer.DrawText(graphics, text, Font, bounds, ForeColor, flags);
-
-        private string PillText(Cell cell, TableLayout table)
-        {
-            var value = ValueText(cell.Remaining, Stale);
-            if (!table.ShowLabels) return table.ShowTimes ? $"{value} {cell.ShortReset}" : value;
-            return table.ShowTimes ? $"{cell.ShortLabel} {value} {cell.ShortReset}" : $"{cell.ShortLabel} {value}";
-        }
+        /// <summary>진행 바 위쪽에 이름·잔여 비율·남은 시간을 각각의 글꼴로 쓴다. 잔여 비율만 굵게 표시한다.</summary>
+        private void DrawPillText(Graphics graphics, string text, Font font, Rectangle bounds, TextFormatFlags flags)
+            => TextRenderer.DrawText(graphics, text, font, bounds, ForeColor, flags);
 
         /// <summary>서비스마다 로고 색을 달리해 작업표시줄에서도 한눈에 구분한다.</summary>
         private Color ValueColor(int remaining) => remaining < 10 ? DangerColor : remaining < 30 ? WarningColor : ForeColor;
 
         private float RainbowLightness => ForeColor.GetBrightness() < 0.5f ? 0.45f : 0.68f;
 
-        /// <summary>아주 좁은 표시에서도 Go 태그만 무지개로 구분한다.</summary>
-        private void DrawMicroLine(Graphics graphics, MicroLine line, int x, int y, int width, int lineHeight, TextFormatFlags flags)
+        /// <summary>아주 좁은 표시에서도 서비스 태그는 보통 굵기, 잔여 비율은 굵게 쓰고 Go 태그만 무지개로 구분한다.</summary>
+        private void DrawMicroLine(Graphics graphics, MicroLine line, int tagWidth, int x, int y, int width, int lineHeight, TextFormatFlags flags)
         {
             var now = DateTimeOffset.Now;
             var color = ValueColor(line.Remaining);
+            var value = ValueText(line.Remaining, line.Stale);
             if (line.Tag != "G" || !DeepSeekPeak.IsPeak(now))
             {
-                TextRenderer.DrawText(graphics, line.Text, Font, new Rectangle(x, y, width, lineHeight), color, flags);
+                if (line.Tag.Length > 0)
+                    TextRenderer.DrawText(graphics, line.Tag, Font, new Rectangle(x, y, Math.Max(1, tagWidth), lineHeight), color, flags);
+                TextRenderer.DrawText(graphics, value, ValueFont,
+                    new Rectangle(x + tagWidth, y, Math.Max(0, width - tagWidth), lineHeight), color, flags);
                 return;
             }
-            var tag = TextRenderer.MeasureText(graphics, line.Tag, Font, new Size(10000, 10000), TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(graphics, line.Tag, Font, new Rectangle(x, y, tag.Width, lineHeight),
+            TextRenderer.DrawText(graphics, line.Tag, Font, new Rectangle(x, y, Math.Max(1, tagWidth), lineHeight),
                 DeepSeekPeak.Rainbow(now, 0, RainbowLightness), flags);
-            TextRenderer.DrawText(graphics, line.Text[line.Tag.Length..], Font,
-                new Rectangle(x + tag.Width, y, Math.Max(0, width - tag.Width), lineHeight), color, flags);
+            TextRenderer.DrawText(graphics, value, ValueFont,
+                new Rectangle(x + tagWidth, y, Math.Max(0, width - tagWidth), lineHeight), color, flags);
         }
 
         protected override void WndProc(ref Message m)
