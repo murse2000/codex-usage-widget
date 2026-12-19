@@ -95,6 +95,17 @@ internal static class TaskbarVerification
                 return (int)layout.GetType().GetProperty("Width")!.GetValue(layout)!;
             }
             Check(Width("Full") > Width("Compact") && Width("Compact") > Width("Values"), "공간이 좁을수록 좁은 표시 단계 선택");
+            var weeklyOnly = Rows(("Gemini", new object?[] { null, Cell("주간", 100, "(6일 23시간)"), null }));
+            var firstColumnOnly = Rows(("Gemini", new object?[] { Cell("주간", 100, "(6일 23시간)"), null, null }));
+            object MeasureRow(object rows) => measureTable.Invoke(null,
+                new object[] { measure, font, rows, false, 8, 96, Enum.Parse(modeType, "Full") })!;
+            var weeklyLayout = MeasureRow(weeklyOnly);
+            var firstColumnLayout = MeasureRow(firstColumnOnly);
+            var weeklyBlocks = (int[])weeklyLayout.GetType().GetProperty("BlockWidths")!.GetValue(weeklyLayout)!;
+            var weeklyWidth = (int)weeklyLayout.GetType().GetProperty("Width")!.GetValue(weeklyLayout)!;
+            var firstColumnWidth = (int)firstColumnLayout.GetType().GetProperty("Width")!.GetValue(firstColumnLayout)!;
+            Check(weeklyBlocks[0] == 0, "비어 있는 선행 열의 게이지 폭 0");
+            Check(weeklyWidth == firstColumnWidth, "주간 한도만 있어도 빈 선행 열이 아이콘과 내용을 떨어뜨리지 않음");
             var measureMicro = Badge.GetMethod("MeasureMicro", Flags)!;
             object MeasureMicro(bool isStale) => measureMicro.Invoke(null,
                 measureMicro.GetParameters().Length == 4

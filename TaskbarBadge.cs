@@ -611,12 +611,14 @@ internal sealed class TaskbarBadge : IDisposable
         var valueWidths = new int[columns];
         var timeWidths = new int[columns];
         var blockWidths = new int[columns];
+        var usedColumns = new bool[columns];
         foreach (var row in rows)
         {
             for (var index = 0; index < row.Cells.Count && index < columns; index++)
             {
                 var cell = row.Cells[index];
                 if (cell is null) continue;
+                usedColumns[index] = true;
                 if (showLabels) labelWidths[index] = Math.Max(labelWidths[index], Measure(graphics, cell.ShortLabel, font).Width);
                 valueWidths[index] = Math.Max(valueWidths[index], Measure(graphics, ValueText(cell.Remaining, stale), font).Width);
                 if (showTimes) timeWidths[index] = Math.Max(timeWidths[index], Measure(graphics, cell.ShortReset, font).Width);
@@ -627,9 +629,10 @@ internal sealed class TaskbarBadge : IDisposable
         var pillPad = Math.Max(2, (int)Math.Round(3 * scale));
         for (var index = 0; index < columns; index++)
         {
+            // 값이 없는 열은 폭과 간격을 모두 0으로 두어 앞선 빈 구간이 로고와 내용을 떼어 놓지 않게 한다.
+            if (!usedColumns[index]) continue;
             blockWidths[index] = (showLabels ? labelWidths[index] + halfGap : 0) + valueWidths[index]
                 + (showTimes ? halfGap + timeWidths[index] : 0) + pillPad * 2;
-            if (blockWidths[index] == 0) continue;
             blocks += (hasBlock ? gap : 0) + blockWidths[index];
             hasBlock = true;
         }
