@@ -1,6 +1,9 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Xml;
+using Svg;
 
 namespace CodexUsageWidget;
 
@@ -29,6 +32,10 @@ internal static class FlowDeckIconImage
                 error = "이미지 파일은 10MB 이하여야 합니다.";
                 return false;
             }
+            if (path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+                return TryFromSvgFile(path, out imageBase64, out error);
+            if (path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
+                return TryFromWebpFile(path, out imageBase64, out error);
             using var source = Image.FromFile(path);
             return TryFromImage(source, out imageBase64, out error);
         }
@@ -36,6 +43,79 @@ internal static class FlowDeckIconImage
             or OutOfMemoryException or ArgumentException or ExternalException)
         {
             error = "이미지 파일을 열지 못했습니다.";
+            return false;
+        }
+    }
+
+    private static bool TryFromSvgFile(string path, out string imageBase64, out string error)
+    {
+        imageBase64 = "";
+        error = "";
+        try
+        {
+            // 외부 엔티티·DTD를 금지하고 스크립트가 있는 SVG는 받지 않는다.
+            var xml = new XmlDocument { XmlResolver = null };
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 2_000_000,
+            };
+            using (var reader = XmlReader.Create(path, settings)) xml.Load(reader);
+            if (xml.DocumentElement is null || !xml.DocumentElement.Name.Equals("svg", StringComparison.OrdinalIgnoreCase))
+            {
+                error = "SVG 파일을 확인하세요.";
+                return false;
+            }
+            var text = xml.OuterXml;
+            if (text.Contains("<script", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("javascript:", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("<!ENTITY", StringComparison.OrdinalIgnoreCase))
+            {
+                error = "스크립트나 외부 엔티티가 포함된 SVG는 사용할 수 없습니다.";
+                return false;
+            }
+            var document = SvgDocument.Open(path);
+            var aspect = 1f;
+            if (document.ViewBox.Width > 0 && document.ViewBox.Height > 0)
+                aspect = document.ViewBox.Width / document.ViewBox.Height;
+            else if (document.Width.Type == SvgUnitType.Pixel && document.Height.Type == SvgUnitType.Pixel
+                && document.Width.Value > 0 && document.Height.Value > 0)
+                aspect = document.Width.Value / document.Height.Value;
+            var width = aspect >= 1f ? 192 : Math.Max(1, (int)Math.Round(192 * aspect));
+            var height = aspect >= 1f ? Math.Max(1, (int)Math.Round(192 / aspect)) : 192;
+            using var bitmap = document.Draw(width, height);
+            return TryFromImage(bitmap, out imageBase64, out error);
+        }
+        catch (Exception exception) when (exception is XmlException or IOException or UnauthorizedAccessException
+            or InvalidOperationException or ArgumentException or FormatException or ExternalException)
+        {
+            error = "SVG 파일을 읽지 못했습니다. 지원되는 SVG인지 확인하세요.";
+            return false;
+        }
+    }
+
+    private static bool TryFromWebpFile(string path, out string imageBase64, out string error)
+    {
+        imageBase64 = "";
+        error = "";
+        try
+        {
+            using var webp = SkiaSharp.SKBitmap.Decode(path);
+            if (webp is null)
+            {
+                error = "WebP 파일을 읽지 못했습니다. 지원되는 WebP인지 확인하세요.";
+                return false;
+            }
+            using var image = SkiaSharp.SKImage.FromBitmap(webp);
+            using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+            using var stream = new MemoryStream(data.ToArray());
+            using var bitmap = new Bitmap(stream);
+            return TryFromImage(bitmap, out imageBase64, out error);
+        }
+        catch (Exception)
+        {
+            error = "WebP 파일을 읽지 못했습니다. 지원되는 WebP인지 확인하세요.";
             return false;
         }
     }

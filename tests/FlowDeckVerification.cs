@@ -1561,6 +1561,11 @@ internal static class FlowDeckVerification
         using (var decoded = FlowDeckIconImage.TryDecode(encoded))
         {
             Check(decoded is not null && decoded.Width == decoded.Height && decoded.Width <= 48, "이미지 아이콘 정사각형 48px 이하");
+            var bitmap = (Bitmap)decoded!;
+            var corner = bitmap.GetPixel(0, 0);
+            var center = bitmap.GetPixel(bitmap.Width / 2, bitmap.Height / 2);
+            Check(corner.A == 0, "투명 PNG 아이콘 알파 유지");
+            Check(center.A > 200, "이미지 아이콘 불투명 부분 유지");
         }
 
         var tileWithImage = new DeckTile("로고", "star", "launch", "chrome", 1, encoded);
@@ -1590,6 +1595,66 @@ internal static class FlowDeckVerification
         finally
         {
             try { Directory.Delete(root, true); } catch { }
+        }
+
+        // SVG 아이콘도 PNG로 변환해 등록할 수 있다.
+        var svgRoot = TempDirectory();
+        try
+        {
+            var svgPath = Path.Combine(svgRoot, "icon.svg");
+            File.WriteAllText(svgPath,
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"11\" fill=\"#ff5500\"/></svg>");
+            Check(FlowDeckIconImage.TryFromFile(svgPath, out var svgEncoded, out var svgError), "SVG 아이콘 변환: " + svgError);
+            Check(DeckProtocol.TryValidateImage(svgEncoded, out _), "SVG 변환 이미지 검증");
+            using (var svgBitmap = FlowDeckIconImage.TryDecode(svgEncoded))
+            {
+                Check(svgBitmap is not null && svgBitmap.Width == svgBitmap.Height && svgBitmap.Width <= 48,
+                    "SVG 아이콘 정사각형 변환");
+                var svgPixels = (Bitmap)svgBitmap!;
+                var center = svgPixels.GetPixel(svgPixels.Width / 2, svgPixels.Height / 2);
+                Check(center.A == 255 && center.R > 200 && center.G < 130 && center.B < 60, "SVG 색상 유지");
+                Check(svgPixels.GetPixel(0, 0).A == 0, "SVG 투명 배경 유지");
+            }
+            var scriptPath = Path.Combine(svgRoot, "bad.svg");
+            File.WriteAllText(scriptPath,
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script><rect width=\"10\" height=\"10\"/></svg>");
+            Check(!FlowDeckIconImage.TryFromFile(scriptPath, out _, out _), "스크립트 SVG 거부");
+            var brokenPath = Path.Combine(svgRoot, "broken.svg");
+            File.WriteAllText(brokenPath, "<svg><circle></svg>");
+            Check(!FlowDeckIconImage.TryFromFile(brokenPath, out _, out _), "손상된 SVG 거부");
+
+            // WebP도 투명 배경을 유지한 PNG 아이콘으로 변환된다.
+            var webpPng = Path.Combine(svgRoot, "source.png");
+            var webpPath = Path.Combine(svgRoot, "icon.webp");
+            using (var webpSource = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(webpSource))
+                {
+                    g.Clear(Color.Transparent);
+                    using var brush = new SolidBrush(Color.FromArgb(0x11, 0x88, 0xee));
+                    g.FillEllipse(brush, 6, 6, 52, 52);
+                }
+                webpSource.Save(webpPng, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            using (var skBitmap = SkiaSharp.SKBitmap.Decode(webpPng))
+            using (var skImage = SkiaSharp.SKImage.FromBitmap(skBitmap))
+            using (var skData = skImage.Encode(SkiaSharp.SKEncodedImageFormat.Webp, 100))
+                File.WriteAllBytes(webpPath, skData.ToArray());
+            Check(FlowDeckIconImage.TryFromFile(webpPath, out var webpEncoded, out var webpError), "WebP 아이콘 변환: " + webpError);
+            Check(DeckProtocol.TryValidateImage(webpEncoded, out _), "WebP 변환 이미지 검증");
+            using (var webpDecoded = FlowDeckIconImage.TryDecode(webpEncoded))
+            {
+                var webpPixels = (Bitmap)webpDecoded!;
+                Check(webpPixels.GetPixel(0, 0).A == 0, "WebP 투명 배경 유지");
+                Check(webpPixels.GetPixel(webpPixels.Width / 2, webpPixels.Height / 2).A > 200, "WebP 이미지 내용 유지");
+            }
+            var corruptWebp = Path.Combine(svgRoot, "broken.webp");
+            File.WriteAllBytes(corruptWebp, new byte[] { 0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0 });
+            Check(!FlowDeckIconImage.TryFromFile(corruptWebp, out _, out _), "손상된 WebP 거부");
+        }
+        finally
+        {
+            try { Directory.Delete(svgRoot, true); } catch { }
         }
 
         // 64KiB 메시지 제한: 큰 이미지 아이콘을 여러 개 넣은 제안은 거부한다.

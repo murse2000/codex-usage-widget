@@ -1073,7 +1073,7 @@ internal sealed class TileEditorForm : Form
             ForeColor = WidgetFormStyle.Muted,
             Text = "단축키 예: Ctrl+C, Win+Shift+S, F5 · 미디어·볼륨 위젯은 최소 2칸이며 값은 비워 둡니다.\r\n" +
                 "launch 종류는 등록된 프로그램을 아래에서 고르고, '관리…'에서 실행 파일을 추가·수정·삭제할 수 있습니다.\r\n" +
-                "이미지 선택 시 48px 이하 PNG로 자동 변환되어 기본 아이콘 대신 표시됩니다. 기본 아이콘을 고르면 이미지가 해제됩니다.",
+                "이미지(PNG·JPG·BMP·GIF·SVG·WebP) 선택 시 48px 이하 PNG로 자동 변환되어 기본 아이콘 대신 표시됩니다. 기본 아이콘을 고르면 이미지가 해제됩니다.",
         };
         Controls.Add(note);
 
@@ -1123,7 +1123,7 @@ internal sealed class TileEditorForm : Form
         using var dialog = new OpenFileDialog
         {
             Title = "아이콘 이미지 선택",
-            Filter = "이미지 파일 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif",
+            Filter = "이미지 파일 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.svg;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.svg;*.webp|SVG 파일 (*.svg)|*.svg|WebP 파일 (*.webp)|*.webp",
             CheckFileExists = true,
         };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
