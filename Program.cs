@@ -1335,7 +1335,6 @@ internal sealed class UsageForm : GlassForm
         flowDeckMenu.DropDownItems.Add(flowDeckStatusItem);
         flowDeckMenu.DropDownItems.Add(new ToolStripSeparator());
         flowDeckMenu.DropDownItems.Add("연결 설정·인증서·토큰…", null, (_, _) => ShowFlowDeckSettings());
-        flowDeckMenu.DropDownItems.Add("프로그램 ID 목록…", null, (_, _) => ShowFlowDeckPrograms());
         flowDeckMenu.DropDownItems.Add("버튼 편집…", null, (_, _) => ShowFlowDeckLayout());
         menu.Items.Add(flowDeckMenu);
         UpdateFlowDeckMenu();
@@ -1729,19 +1728,6 @@ internal sealed class UsageForm : GlassForm
         }
         var form = new FlowDeckForm(flowDeck, settings.FlowDeck, SavePosition, ApplyFlowDeckSettingsAsync)
         { TopMost = TopMost };
-        form.Show(this);
-        form.BringToFront();
-    }
-
-    private void ShowFlowDeckPrograms()
-    {
-        if (OwnedForms.OfType<ProgramIdsForm>().FirstOrDefault(form => !form.IsDisposed) is { } existing)
-        {
-            existing.BringToFront();
-            existing.Activate();
-            return;
-        }
-        var form = new ProgramIdsForm(flowDeck.Programs) { TopMost = TopMost };
         form.Show(this);
         form.BringToFront();
     }

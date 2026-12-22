@@ -1617,12 +1617,15 @@ internal static class FlowDeckVerification
                 using var settingsForm = new FlowDeckForm(service, settings, () => true, () => Task.CompletedTask);
                 using var programsForm = new ProgramIdsForm(service.Programs);
                 using var layoutForm = new FlowDeckLayoutForm(service);
-                using var editor = new TileEditorForm(null);
+                using var editor = new TileEditorForm(null, service.Programs);
                 Check(settingsForm.Text == "Flow Deck 연결 설정", "연결 설정 폼 생성");
-                Check(programsForm.Text == "Flow Deck 프로그램 ID 목록", "프로그램 ID 폼 생성");
+                Check(programsForm.Text == "Flow Deck 프로그램 관리", "프로그램 관리 폼 생성");
                 Check(layoutForm.Text == "Flow Deck 버튼 편집", "버튼 편집 GUI 폼 생성");
                 Check(layoutForm.AllActionButtonsAttached, "버튼 편집 사이드바 버튼 연결");
                 Check(editor.Text == "버튼 추가", "버튼 편집 대화상자 생성");
+                using var launchEditor = new TileEditorForm(new DeckTile("탐색기", "folder", "launch", "folder", 1), service.Programs);
+                Check(launchEditor.ProgramIds.Contains("folder") && launchEditor.ProgramIds.Contains("chrome"),
+                    "launch 편집기 프로그램 목록 선택");
 
                 store.IssueToken();
                 var qrSettings = new FlowDeckSettings { Mode = FlowDeckMode.UsbDebugging, Enabled = false };

@@ -18,7 +18,7 @@ internal sealed class ProgramIdsForm : Form
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "Flow Deck 프로그램 ID 목록";
+        Text = "Flow Deck 프로그램 관리";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -78,6 +78,7 @@ internal sealed class ProgramIdsForm : Form
         Controls.Add(message);
 
         RefreshList();
+        Shown += (_, _) => { Activate(); BringToFront(); };
         ResumeLayout(true);
     }
 
@@ -862,7 +863,7 @@ internal sealed class FlowDeckLayoutForm : Form
             SetStatus("버튼은 최대 60개까지 넣을 수 있습니다.", true);
             return;
         }
-        using var editor = new TileEditorForm(null) { TopMost = TopMost };
+        using var editor = new TileEditorForm(null, service.Programs) { TopMost = TopMost };
         editor.StartPosition = FormStartPosition.CenterParent;
         if (editor.ShowDialog(this) != DialogResult.OK || editor.Result is null) return;
         canvas.AddTile(editor.Result);
@@ -874,7 +875,7 @@ internal sealed class FlowDeckLayoutForm : Form
         var tiles = Current;
         var index = canvas.SelectedIndex;
         if (index < 0 || index >= tiles.Count) return;
-        using var editor = new TileEditorForm(tiles[index]) { TopMost = TopMost };
+        using var editor = new TileEditorForm(tiles[index], service.Programs) { TopMost = TopMost };
         editor.StartPosition = FormStartPosition.CenterParent;
         if (editor.ShowDialog(this) != DialogResult.OK || editor.Result is null) return;
         canvas.ReplaceSelected(editor.Result);
@@ -951,13 +952,26 @@ internal sealed class TileEditorForm : Form
     private readonly Label valueLabel = new();
     private readonly PictureBox imagePreview = new();
     private readonly Button clearImageButton = new();
+    private readonly ProgramRegistry programs;
+    private readonly ComboBox programBox = new();
+    private readonly Button manageProgramsButton = new();
     private string selectedImage = "";
+    private string launchValue = "";
     private bool loading = true;
 
     internal DeckTile? Result { get; private set; }
 
-    internal TileEditorForm(DeckTile? old)
+    internal IReadOnlyList<string> ProgramIds
+        => programBox.Items.OfType<ProgramChoice>().Select(choice => choice.Id).ToArray();
+
+    private sealed record ProgramChoice(string Id, string Label)
     {
+        public override string ToString() => Label;
+    }
+
+    internal TileEditorForm(DeckTile? old, ProgramRegistry programs)
+    {
+        this.programs = programs;
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -1030,6 +1044,19 @@ internal sealed class TileEditorForm : Form
         commandBox.Location = new Point(150, 136);
         commandBox.Width = 330;
         Controls.Add(commandBox);
+        programBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        programBox.Location = new Point(150, 136);
+        programBox.Width = 250;
+        programBox.SelectedIndexChanged += (_, _) =>
+        {
+            if (!loading && programBox.SelectedItem is ProgramChoice choice) launchValue = choice.Id;
+        };
+        Controls.Add(programBox);
+        manageProgramsButton.Text = "관리…";
+        manageProgramsButton.Location = new Point(408, 135);
+        manageProgramsButton.Size = new Size(72, 28);
+        manageProgramsButton.Click += (_, _) => ManagePrograms();
+        Controls.Add(manageProgramsButton);
 
         Controls.Add(LabelAt("너비 (1~6칸)", 16, 174));
         spanBox.Location = new Point(150, 170);
@@ -1045,8 +1072,8 @@ internal sealed class TileEditorForm : Form
             Size = new Size(526, 54),
             ForeColor = WidgetFormStyle.Muted,
             Text = "단축키 예: Ctrl+C, Win+Shift+S, F5 · 미디어·볼륨 위젯은 최소 2칸이며 값은 비워 둡니다.\r\n" +
-                "이미지 선택 시 48px 이하 PNG로 자동 변환되어 기본 아이콘 대신 표시됩니다. 기본 아이콘을 고르면 이미지가 해제됩니다.\r\n" +
-                "이미지 아이콘은 1개 8KB 이하이며 전체 배치는 64KB를 넘을 수 없습니다.",
+                "launch 종류는 등록된 프로그램을 아래에서 고르고, '관리…'에서 실행 파일을 추가·수정·삭제할 수 있습니다.\r\n" +
+                "이미지 선택 시 48px 이하 PNG로 자동 변환되어 기본 아이콘 대신 표시됩니다. 기본 아이콘을 고르면 이미지가 해제됩니다.",
         };
         Controls.Add(note);
 
@@ -1069,6 +1096,7 @@ internal sealed class TileEditorForm : Form
             iconBox.SelectedItem = old.Icon;
             valueBox.Text = old.Value;
             commandBox.SelectedItem = old.Value;
+            if (old.Kind == "launch") launchValue = old.Value;
             spanBox.Value = Math.Clamp(old.Span, 1, 6);
             selectedImage = old.Image ?? "";
         }
@@ -1145,35 +1173,94 @@ internal sealed class TileEditorForm : Form
     {
         var kind = SelectedKind;
         var transport = kind == "transport";
+        var launch = kind == "launch";
         commandBox.Visible = transport;
-        valueBox.Visible = !transport;
+        programBox.Visible = launch;
+        manageProgramsButton.Visible = launch;
+        valueBox.Visible = !transport && !launch;
         valueLabel.Text = kind switch
         {
             "key" => "단축키",
-            "launch" => "프로그램 ID",
+            "launch" => "프로그램",
             "mic" or "focus" => "값 (비움)",
             "media" or "volume" => "값 (비움)",
             _ => "값",
         };
         valueLabel.Visible = !transport;
+        if (launch) ReloadPrograms();
         if (kind is "mic" or "focus" or "media" or "volume")
         {
             valueBox.Text = "";
             valueBox.ReadOnly = true;
         }
-        else if (kind is "key" or "launch") valueBox.ReadOnly = false;
+        else if (kind == "key") valueBox.ReadOnly = false;
         if (kind is "media" or "volume" && spanBox.Value < 2) spanBox.Value = 2;
+    }
+
+    private void ReloadPrograms()
+    {
+        var previous = loading;
+        loading = true;
+        programBox.Items.Clear();
+        var entries = programs.Entries;
+        foreach (var entry in entries)
+        {
+            var file = string.IsNullOrWhiteSpace(entry.Path) || !File.Exists(entry.Path)
+                ? "(경로 없음)"
+                : Path.GetFileName(entry.Path);
+            programBox.Items.Add(new ProgramChoice(entry.Id, $"{entry.Id}  —  {file}"));
+        }
+        if (!string.IsNullOrEmpty(launchValue) && !entries.Any(entry => entry.Id == launchValue))
+            programBox.Items.Add(new ProgramChoice(launchValue, $"{launchValue}  —  (미등록)"));
+        var selected = -1;
+        for (var i = 0; i < programBox.Items.Count; i++)
+        {
+            if (programBox.Items[i] is ProgramChoice choice && choice.Id == launchValue)
+            {
+                selected = i;
+                break;
+            }
+        }
+        if (selected < 0 && programBox.Items.Count > 0)
+        {
+            selected = 0;
+            if (programBox.Items[0] is ProgramChoice first) launchValue = first.Id;
+        }
+        if (selected >= 0) programBox.SelectedIndex = selected;
+        else
+        {
+            programBox.SelectedIndex = -1;
+            launchValue = "";
+        }
+        loading = previous;
+    }
+
+    private void ManagePrograms()
+    {
+        using var form = new ProgramIdsForm(programs) { TopMost = TopMost };
+        form.StartPosition = FormStartPosition.CenterParent;
+        form.ShowDialog(this);
+        ReloadPrograms();
     }
 
     private void SaveTile()
     {
         var kind = SelectedKind;
-        var value = kind switch
+        string value;
+        if (kind == "transport") value = commandBox.SelectedItem as string ?? "";
+        else if (kind == "launch")
         {
-            "transport" => commandBox.SelectedItem as string ?? "",
-            "mic" or "focus" or "media" or "volume" => "",
-            _ => valueBox.Text.Trim(),
-        };
+            value = launchValue;
+            if (string.IsNullOrWhiteSpace(value) || !programs.TryResolve(value, out _))
+            {
+                errorLabel.Text = string.IsNullOrWhiteSpace(value)
+                    ? "실행할 프로그램이 없습니다. '관리…'에서 먼저 등록하세요."
+                    : "등록된 실행 파일이 없습니다. '관리…'에서 경로를 확인하세요.";
+                return;
+            }
+        }
+        else if (kind is "mic" or "focus" or "media" or "volume") value = "";
+        else value = valueBox.Text.Trim();
         var tile = new DeckTile(nameBox.Text.Trim(), iconBox.SelectedItem as string ?? "star", kind, value,
             (int)spanBox.Value, selectedImage);
         if (!DeckProtocol.TryValidateTile(tile, out var error))
