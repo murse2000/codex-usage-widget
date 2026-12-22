@@ -1536,6 +1536,7 @@ internal static class FlowDeckVerification
                 Check(settingsForm.Text == "Flow Deck 연결 설정", "연결 설정 폼 생성");
                 Check(programsForm.Text == "Flow Deck 프로그램 ID 목록", "프로그램 ID 폼 생성");
                 Check(layoutForm.Text == "Flow Deck 버튼 편집", "버튼 편집 GUI 폼 생성");
+                Check(layoutForm.AllActionButtonsAttached, "버튼 편집 사이드바 버튼 연결");
                 Check(editor.Text == "버튼 추가", "버튼 편집 대화상자 생성");
 
                 store.IssueToken();

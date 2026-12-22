@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 
 namespace CodexUsageWidget;
 
@@ -370,13 +371,21 @@ internal sealed class DeckLayoutCanvas : Control
         base.OnMouseDoubleClick(e);
         if (e.Button != MouseButtons.Left) return;
         var hit = HitTest(e.Location);
+        // 모달 편집 창을 열기 전에 드래그·캡처 상태를 정리해야 닫은 뒤 캔버스가 정상 동작한다.
+        dragIndex = -1;
+        resizeIndex = -1;
+        moving = false;
+        dropIndex = -1;
+        Capture = false;
         if (hit >= 0)
         {
             Select(hit);
+            Invalidate();
             EditRequested?.Invoke(hit);
         }
         else
         {
+            Invalidate();
             AddRequested?.Invoke();
         }
     }
@@ -413,6 +422,7 @@ internal sealed class DeckLayoutCanvas : Control
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         g.Clear(BackColor);
 
         // 빈 그리드 슬롯 안내
@@ -495,13 +505,9 @@ internal sealed class DeckLayoutCanvas : Control
         g.FillPath(fill, path);
         g.DrawPath(border, path);
 
-        var glyph = IconGlyph(tile.Icon);
-        var glyphFontName = tile.Icon == "term" ? "Consolas" : "Segoe UI Emoji";
-        using var glyphFont = new Font(glyphFontName, tile.Icon == "term" ? 15f : 17f, FontStyle.Bold);
-        using var ink = new SolidBrush(Ink);
-        using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-        g.DrawString(glyph, glyphFont, ink, new RectangleF(rect.Left, rect.Top + 5, rect.Width, 26), center);
+        DrawIcon(g, new RectangleF(rect.Left, rect.Top + 5, rect.Width, 30), tile.Icon);
 
+        using var ink = new SolidBrush(Ink);
         using var nameFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
         using var nameFormat = new StringFormat
         {
@@ -541,32 +547,151 @@ internal sealed class DeckLayoutCanvas : Control
         return path;
     }
 
-    private static string IconGlyph(string icon) => icon switch
+    private static void DrawIcon(Graphics g, RectangleF area, string icon)
     {
-        "chrome" => "🌐",
-        "folder" => "📁",
-        "code" => "💻",
-        "term" => ">_",
-        "note" => "📝",
-        "calc" => "🧮",
-        "copy" => "⧉",
-        "paste" => "📋",
-        "cut" => "✂",
-        "save" => "💾",
-        "shot" => "📸",
-        "mic" => "🎤",
-        "moon" => "🌙",
-        "key" => "⌨",
-        "star" => "⭐",
-        "music" => "🎵",
-        "back" => "↩",
-        "find" => "🔍",
-        "play" => "▶",
-        "mute" => "🔇",
-        "media" => "⏭",
-        "volume" => "🔊",
-        _ => "•",
-    };
+        var cx = area.Left + area.Width / 2f;
+        var cy = area.Top + area.Height / 2f;
+        switch (icon)
+        {
+            case "chrome": DrawChrome(g, cx, cy, 13.5f); return;
+            case "code": DrawCode(g, cx, cy); return;
+            case "term": DrawTerm(g, cx, cy); return;
+            case "music": DrawMusic(g, cx, cy); return;
+            case "play": DrawPlay(g, cx, cy); return;
+            case "media": DrawNext(g, cx, cy); return;
+            case "mute": DrawSpeaker(g, cx, cy, true); return;
+            case "volume": DrawSpeaker(g, cx, cy, false); return;
+        }
+        var (glyph, color) = icon switch
+        {
+            "folder" => ("\uE8B7", Color.FromArgb(226, 160, 20)),
+            "note" => ("\uE8A5", Color.FromArgb(43, 124, 211)),
+            "calc" => ("\uE8EF", Ink),
+            "copy" => ("\uE8C8", Ink),
+            "paste" => ("\uE77F", Ink),
+            "cut" => ("\uE8C6", Ink),
+            "save" => ("\uE74E", Color.FromArgb(43, 124, 211)),
+            "shot" => ("\uE722", Ink),
+            "mic" => ("\uE720", Color.FromArgb(231, 78, 89)),
+            "moon" => ("\uE708", Color.FromArgb(136, 83, 255)),
+            "key" => ("\uE765", Ink),
+            "star" => ("\uE734", Color.FromArgb(226, 160, 20)),
+            "back" => ("\uE7A7", Ink),
+            "find" => ("\uE721", Ink),
+            _ => ("\uE734", Ink),
+        };
+        using var font = new Font("Segoe MDL2 Assets", 24f, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var brush = new SolidBrush(color);
+        using var center = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            FormatFlags = StringFormatFlags.NoWrap,
+        };
+        g.DrawString(glyph, font, brush, new RectangleF(cx - 20, cy - 20, 40, 40), center);
+    }
+
+    private static void DrawChrome(Graphics g, float cx, float cy, float radius)
+    {
+        var rect = new RectangleF(cx - radius, cy - radius, radius * 2, radius * 2);
+        using var red = new Pen(Color.FromArgb(234, 67, 53), 4.6f);
+        using var yellow = new Pen(Color.FromArgb(251, 188, 5), 4.6f);
+        using var green = new Pen(Color.FromArgb(52, 168, 83), 4.6f);
+        g.DrawArc(red, rect, 150, 120);
+        g.DrawArc(yellow, rect, 270, 120);
+        g.DrawArc(green, rect, 30, 120);
+        using var blue = new SolidBrush(Color.FromArgb(66, 133, 244));
+        g.FillEllipse(blue, cx - 6.5f, cy - 6.5f, 13f, 13f);
+        using var ring = new Pen(Color.White, 2f);
+        g.DrawEllipse(ring, cx - 6.5f, cy - 6.5f, 13f, 13f);
+    }
+
+    private static void DrawCode(Graphics g, float cx, float cy)
+    {
+        var left = cx - 14f;
+        var top = cy - 14f;
+        PointF P(float x, float y) => new(left + x * 28f, top + y * 28f);
+        using var path = new GraphicsPath { FillMode = FillMode.Winding };
+        path.AddPolygon(new[]
+        {
+            P(0f, .3f), P(.14f, .2f), P(.77f, .68f), P(.77f, .32f), P(.14f, .8f),
+            P(0f, .7f), P(.75f, 0f), P(1f, .11f), P(1f, .89f), P(.75f, 1f),
+        });
+        using var fill = new SolidBrush(Color.FromArgb(0, 122, 204));
+        g.FillPath(fill, path);
+    }
+
+    private static void DrawTerm(Graphics g, float cx, float cy)
+    {
+        var rect = new Rectangle((int)(cx - 18), (int)(cy - 14), 36, 28);
+        using var path = Rounded(rect, 7);
+        using var fill = new SolidBrush(Ink);
+        g.FillPath(fill, path);
+        using var font = new Font("Consolas", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var text = new SolidBrush(Color.White);
+        using var center = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            FormatFlags = StringFormatFlags.NoWrap,
+        };
+        g.DrawString(">_", font, text, rect, center);
+    }
+
+    private static void DrawMusic(Graphics g, float cx, float cy)
+    {
+        using var fill = new SolidBrush(Ink);
+        using var pen = new Pen(Ink, 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.FillEllipse(fill, cx - 11f, cy + 2f, 9f, 7f);
+        g.DrawLine(pen, cx - 2.8f, cy + 5f, cx - 2.8f, cy - 12f);
+        g.DrawLine(pen, cx - 2.8f, cy - 12f, cx + 10f, cy - 9f);
+        g.DrawLine(pen, cx + 10f, cy - 9f, cx + 10f, cy + 2f);
+        g.FillEllipse(fill, cx + 1.6f, cy - 1f, 8.4f, 6.5f);
+    }
+
+    private static void DrawPlay(Graphics g, float cx, float cy)
+    {
+        using var fill = new SolidBrush(Ink);
+        g.FillPolygon(fill, new[]
+        {
+            new PointF(cx - 6f, cy - 9f), new PointF(cx + 9f, cy), new PointF(cx - 6f, cy + 9f),
+        });
+    }
+
+    private static void DrawNext(Graphics g, float cx, float cy)
+    {
+        using var fill = new SolidBrush(Ink);
+        g.FillPolygon(fill, new[]
+        {
+            new PointF(cx - 10f, cy - 8f), new PointF(cx + 2f, cy), new PointF(cx - 10f, cy + 8f),
+        });
+        g.FillRectangle(fill, cx + 5f, cy - 8f, 3.2f, 16f);
+    }
+
+    private static void DrawSpeaker(Graphics g, float cx, float cy, bool muted)
+    {
+        using var fill = new SolidBrush(Ink);
+        g.FillPolygon(fill, new[]
+        {
+            new PointF(cx - 12f, cy - 4f), new PointF(cx - 7f, cy - 4f), new PointF(cx - 1f, cy - 9.5f),
+            new PointF(cx - 1f, cy + 9.5f), new PointF(cx - 7f, cy + 4f), new PointF(cx - 12f, cy + 4f),
+        });
+        using var pen = new Pen(muted ? Color.FromArgb(231, 78, 89) : Ink, 2.2f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+        };
+        if (muted)
+        {
+            g.DrawLine(pen, cx + 3f, cy - 4.5f, cx + 11f, cy + 4.5f);
+            g.DrawLine(pen, cx + 11f, cy - 4.5f, cx + 3f, cy + 4.5f);
+        }
+        else
+        {
+            g.DrawArc(pen, cx - 3f, cy - 6f, 12f, 12f, -50f, 100f);
+            g.DrawArc(pen, cx - 3f, cy - 11f, 22f, 22f, -50f, 100f);
+        }
+    }
 
     private static string Caption(DeckTile tile) => tile.Kind switch
     {
@@ -583,10 +708,10 @@ internal sealed class DeckLayoutCanvas : Control
         "key" or "launch" => tile.Value,
         _ => tile.Kind switch
         {
-            "mic" => "마이크 전환",
+            "mic" => "마이크",
             "focus" => "집중 모드",
-            "media" => "재생 위젯 · " + tile.Span + "칸",
-            "volume" => "볼륨 위젯 · " + tile.Span + "칸",
+            "media" => "재생 위젯",
+            "volume" => "볼륨 위젯",
             _ => tile.Kind,
         },
     };
@@ -727,12 +852,17 @@ internal sealed class FlowDeckLayoutForm : Form
 
     private List<DeckTile> Current => working[profileBox.SelectedIndex];
 
-    private static void SetupButton(Button button, string text, int x, int y, int width, int height, Action action)
+    internal bool AllActionButtonsAttached
+        => new Control[] { addButton, editButton, duplicateButton, deleteButton, upButton, downButton, resetButton, sendButton }
+            .All(Controls.Contains);
+
+    private void SetupButton(Button button, string text, int x, int y, int width, int height, Action action)
     {
         button.Text = text;
         button.Location = new Point(x, y);
         button.Size = new Size(width, height);
         button.Click += (_, _) => action();
+        Controls.Add(button);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -776,7 +906,8 @@ internal sealed class FlowDeckLayoutForm : Form
             SetStatus("버튼은 최대 60개까지 넣을 수 있습니다.", true);
             return;
         }
-        using var editor = new TileEditorForm(null);
+        using var editor = new TileEditorForm(null) { TopMost = TopMost };
+        editor.StartPosition = FormStartPosition.CenterParent;
         if (editor.ShowDialog(this) != DialogResult.OK || editor.Result is null) return;
         canvas.AddTile(editor.Result);
         canvas.Focus();
@@ -787,7 +918,8 @@ internal sealed class FlowDeckLayoutForm : Form
         var tiles = Current;
         var index = canvas.SelectedIndex;
         if (index < 0 || index >= tiles.Count) return;
-        using var editor = new TileEditorForm(tiles[index]);
+        using var editor = new TileEditorForm(tiles[index]) { TopMost = TopMost };
+        editor.StartPosition = FormStartPosition.CenterParent;
         if (editor.ShowDialog(this) != DialogResult.OK || editor.Result is null) return;
         canvas.ReplaceSelected(editor.Result);
         canvas.Focus();
@@ -960,6 +1092,7 @@ internal sealed class TileEditorForm : Form
             commandBox.SelectedIndex = 0;
         }
         UpdateValueInputs();
+        Shown += (_, _) => { Activate(); BringToFront(); };
         ResumeLayout(true);
     }
 
