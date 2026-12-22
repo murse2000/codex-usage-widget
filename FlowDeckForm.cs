@@ -2,8 +2,8 @@ using System.Globalization;
 
 namespace CodexUsageWidget;
 
-/// <summary>트레이의 Flow Deck 연결 설정·인증서 지문·토큰·인터페이스·ADB 대상을 관리한다.</summary>
-internal sealed class FlowDeckForm : Form
+/// <summary>고급 설정: 연결 방식·인터페이스·ADB·포트·인증서·토큰·집중 모드를 관리한다.</summary>
+internal sealed class FlowDeckAdvancedForm : Form
 {
     private readonly FlowDeckService service;
     private readonly FlowDeckSettings settings;
@@ -39,7 +39,7 @@ internal sealed class FlowDeckForm : Form
         public override string ToString() => $"{Value.Name} ({Value.Address})";
     }
 
-    internal FlowDeckForm(FlowDeckService service, FlowDeckSettings settings, Func<bool> saveSettings,
+    internal FlowDeckAdvancedForm(FlowDeckService service, FlowDeckSettings settings, Func<bool> saveSettings,
         Func<Task> applySettings)
     {
         this.service = service;
@@ -50,7 +50,7 @@ internal sealed class FlowDeckForm : Form
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "Flow Deck 연결 설정";
+        Text = "Flow Deck 고급 설정";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;

@@ -1615,10 +1615,13 @@ internal static class FlowDeckVerification
             using (service)
             {
                 using var settingsForm = new FlowDeckForm(service, settings, () => true, () => Task.CompletedTask);
+                using var advancedForm = new FlowDeckAdvancedForm(service, settings, () => true, () => Task.CompletedTask);
                 using var programsForm = new ProgramIdsForm(service.Programs);
                 using var layoutForm = new FlowDeckLayoutForm(service);
                 using var editor = new TileEditorForm(null, service.Programs);
                 Check(settingsForm.Text == "Flow Deck 연결 설정", "연결 설정 폼 생성");
+                Check(settingsForm.Controls.Count <= 12, "연결 설정은 QR 중심의 간결한 화면");
+                Check(advancedForm.Text == "Flow Deck 고급 설정", "고급 설정 폼 생성");
                 Check(programsForm.Text == "Flow Deck 프로그램 관리", "프로그램 관리 폼 생성");
                 Check(layoutForm.Text == "Flow Deck 버튼 편집", "버튼 편집 GUI 폼 생성");
                 Check(layoutForm.AllActionButtonsAttached, "버튼 편집 사이드바 버튼 연결");
