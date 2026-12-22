@@ -26,8 +26,13 @@ internal sealed class FlowDeckForm : Form
     private readonly Label statusLabel = new();
     private readonly Label errorLabel = new();
     private readonly Button saveButton = new();
+    private readonly PictureBox qrBox = new();
+    private readonly Label qrAddress = new();
+    private readonly Label qrCaption = new();
     private string? currentToken;
     private bool busy;
+
+    internal bool HasQrImage => qrBox.Image is not null;
 
     private sealed record InterfaceItem(DeckInterface Value)
     {
@@ -51,7 +56,7 @@ internal sealed class FlowDeckForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(640, 690);
+        ClientSize = new Size(980, 700);
         BackColor = Color.FromArgb(244, 248, 255);
         ForeColor = WidgetFormStyle.TextColor;
         Font = new Font("Segoe UI", 9f);
@@ -220,6 +225,46 @@ internal sealed class FlowDeckForm : Form
         closeButton.Click += (_, _) => Close();
         Controls.Add(closeButton);
 
+        // 태블릿에서 촬영해 주소·지문·토큰을 한 번에 등록하는 QR 패널
+        var qrTitle = LabelAt("태블릿에서 QR 촬영", 664, 18);
+        qrTitle.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+        Controls.Add(qrTitle);
+        qrBox.Location = new Point(664, 46);
+        qrBox.Size = new Size(290, 290);
+        qrBox.BackColor = Color.White;
+        qrBox.BorderStyle = BorderStyle.FixedSingle;
+        qrBox.SizeMode = PictureBoxSizeMode.CenterImage;
+        Controls.Add(qrBox);
+        qrAddress.Location = new Point(664, 344);
+        qrAddress.Size = new Size(290, 20);
+        qrAddress.Font = new Font("Consolas", 9f);
+        qrAddress.ForeColor = WidgetFormStyle.BrandColor;
+        Controls.Add(qrAddress);
+        qrCaption.AutoSize = false;
+        qrCaption.Location = new Point(664, 370);
+        qrCaption.Size = new Size(290, 96);
+        qrCaption.ForeColor = WidgetFormStyle.Muted;
+        qrCaption.Text = "Android Flow Deck의 연결 설정에서 'PC QR 코드 촬영'을 누르고 이 QR을 찍으면 주소·지문·토큰이 자동으로 저장되고 바로 연결됩니다.";
+        Controls.Add(qrCaption);
+        var qrWarning = new Label
+        {
+            AutoSize = false,
+            Location = new Point(664, 476),
+            Size = new Size(290, 60),
+            ForeColor = Color.FromArgb(173, 109, 20),
+            Text = "QR에는 인증서 지문과 연결 토큰이 들어 있습니다. 다른 사람이 촬영하지 않도록 화면 노출에 주의하세요.",
+        };
+        Controls.Add(qrWarning);
+        var qrHelp = new Label
+        {
+            AutoSize = false,
+            Location = new Point(664, 548),
+            Size = new Size(290, 60),
+            ForeColor = WidgetFormStyle.Muted,
+            Text = "USB 디버깅 모드에서는 127.0.0.1:8765 주소로 QR이 만들어집니다. 먼저 PC에서 '저장하고 적용'을 눌러 adb reverse가 적용되게 하세요.",
+        };
+        Controls.Add(qrHelp);
+
         // 초기 값
         enabledBox.Checked = settings.Enabled;
         modeBox.SelectedIndex = settings.Mode == FlowDeckMode.UsbDebugging ? 1 : 0;
@@ -250,7 +295,12 @@ internal sealed class FlowDeckForm : Form
         UpdateFocusControls();
         RefreshStatus();
         service.StatusChanged += OnServiceStatusChanged;
-        FormClosed += (_, _) => service.StatusChanged -= OnServiceStatusChanged;
+        FormClosed += (_, _) =>
+        {
+            service.StatusChanged -= OnServiceStatusChanged;
+            qrBox.Image?.Dispose();
+            qrBox.Image = null;
+        };
         ResumeLayout(true);
 
         Shown += async (_, _) =>
@@ -282,20 +332,74 @@ internal sealed class FlowDeckForm : Form
         UpdateAddressPreview();
     }
 
+    private string? CurrentAddress()
+    {
+        if (!int.TryParse(portBox.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            || port is < 1 or > 65535) return null;
+        if (modeBox.SelectedIndex == 1) return "127.0.0.1:" + port;
+        return interfaceBox.SelectedItem is InterfaceItem item ? $"{item.Value.Address}:{port}" : null;
+    }
+
+    private void RefreshQr()
+    {
+        if (qrBox.IsDisposed) return;
+        var previous = qrBox.Image;
+        qrBox.Image = null;
+        previous?.Dispose();
+        var address = CurrentAddress();
+        var pin = fingerprintBox.Text.Trim();
+        if (address is null || pin.Length != 64 || currentToken is null)
+        {
+            qrAddress.Text = currentToken is null ? "연결 토큰을 발급하면 QR이 표시됩니다." : "";
+            return;
+        }
+        try
+        {
+            var payload = FlowDeckQr.CreatePayload(address, pin, currentToken);
+            var png = FlowDeckQr.CreatePng(payload, 4);
+            using var stream = new MemoryStream(png);
+            using var decoded = Image.FromStream(stream);
+            if (decoded.Width > qrBox.Width || decoded.Height > qrBox.Height)
+            {
+                png = FlowDeckQr.CreatePng(payload, 3);
+                using var smallerStream = new MemoryStream(png);
+                using var smaller = Image.FromStream(smallerStream);
+                qrBox.Image = new Bitmap(smaller);
+            }
+            else
+            {
+                qrBox.Image = new Bitmap(decoded);
+            }
+            qrAddress.Text = "주소 " + address;
+        }
+        catch (Exception)
+        {
+            qrAddress.Text = "QR을 만들지 못했습니다.";
+        }
+    }
+
     private void UpdateAddressPreview()
     {
         if (addressLabel is null || modeBox.SelectedIndex < 0) return;
-        var port = int.TryParse(portBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed is >= 1 and <= 65535
-            ? parsed : 8765;
+        var address = CurrentAddress();
         if (modeBox.SelectedIndex == 1)
         {
+            var port = int.TryParse(portBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed is >= 1 and <= 65535
+                ? parsed : 8765;
             addressLabel.Text = $"태블릿 입력 주소 127.0.0.1:{port}";
-            return;
         }
-        if (interfaceBox.SelectedItem is InterfaceItem item)
+        else if (interfaceBox.SelectedItem is InterfaceItem item)
+        {
+            var port = int.TryParse(portBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed is >= 1 and <= 65535
+                ? parsed : 8765;
             addressLabel.Text = $"태블릿 입력 주소 {item.Value.Address}:{port}";
+        }
         else
+        {
             addressLabel.Text = "선택할 사설 IPv4 인터페이스가 없습니다.";
+        }
+        _ = address;
+        RefreshQr();
     }
 
     private void UpdateModeControls()
@@ -314,6 +418,7 @@ internal sealed class FlowDeckForm : Form
     private void ShowToken()
     {
         tokenBox.Text = currentToken ?? "토큰 없음 (Flow Deck을 켜면 자동 발급)";
+        RefreshQr();
     }
 
     private async Task LoadFingerprintAsync()
@@ -321,7 +426,11 @@ internal sealed class FlowDeckForm : Form
         try
         {
             var fingerprint = await service.GetFingerprintAsync();
-            if (!IsDisposed) fingerprintBox.Text = fingerprint;
+            if (!IsDisposed)
+            {
+                fingerprintBox.Text = fingerprint;
+                RefreshQr();
+            }
         }
         catch (Exception)
         {

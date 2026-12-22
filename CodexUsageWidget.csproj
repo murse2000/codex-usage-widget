@@ -10,9 +10,12 @@
     <RootNamespace>CodexUsageWidget</RootNamespace>
     <ApplicationIcon>assets\Widget.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.4.48</Version>
+    <Version>1.4.49</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.10.0" />
+  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="LayoutVerification" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />

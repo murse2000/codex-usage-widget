@@ -25,6 +25,7 @@ internal static class FlowDeckVerification
         VerifyWindowsIntegrationQueries();
         VerifyLayoutGridEditing();
         VerifyCanvasEditing();
+        VerifyQr();
         VerifyFormsSmoke();
         Console.WriteLine($"Flow Deck 검증 통과: {checks}개");
     }
@@ -1496,6 +1497,27 @@ internal static class FlowDeckVerification
         info.Invoke(control, new object[] { args });
     }
 
+    private static void VerifyQr()
+    {
+        var pin = new string('a', 64);
+        var token = new string('b', 64);
+        var payload = FlowDeckQr.CreatePayload("192.168.1.17:8765", pin, token);
+        Check(payload == "flowdeck://connect?v=1&address=192.168.1.17:8765&pin=" + pin + "&token=" + token, "QR 페이로드 형식");
+        var png = FlowDeckQr.CreatePng(payload, 4);
+        Check(png.Length > 100 && png[0] == 0x89 && png[1] == 0x50 && png[2] == 0x4E && png[3] == 0x47, "QR PNG 생성");
+        using (var image = Image.FromStream(new MemoryStream(png)))
+            Check(image.Width >= 200 && image.Width == image.Height, "QR 이미지 정사각형");
+        Check(!TryQr("192.168.1.17", pin, token), "포트 없는 주소 QR 거부");
+        Check(!TryQr("192.168.1.17:8765", "abc", token), "잘못된 지문 QR 거부");
+        Check(!TryQr("192.168.1.17:8765", pin, "short"), "잘못된 토큰 QR 거부");
+    }
+
+    private static bool TryQr(string address, string pin, string token)
+    {
+        try { FlowDeckQr.CreatePayload(address, pin, token); return true; }
+        catch (ArgumentException) { return false; }
+    }
+
     private static void VerifyFormsSmoke()
     {
         var root = TempDirectory();
@@ -1515,6 +1537,23 @@ internal static class FlowDeckVerification
                 Check(programsForm.Text == "Flow Deck 프로그램 ID 목록", "프로그램 ID 폼 생성");
                 Check(layoutForm.Text == "Flow Deck 버튼 편집", "버튼 편집 GUI 폼 생성");
                 Check(editor.Text == "버튼 추가", "버튼 편집 대화상자 생성");
+
+                store.IssueToken();
+                var qrSettings = new FlowDeckSettings { Mode = FlowDeckMode.UsbDebugging, Enabled = false };
+                using var secondService = new FlowDeckService(() => qrSettings, store,
+                    new ProgramRegistry(Path.Combine(root, "programs.json")), applyAdbReverse: false);
+                using var qrForm = new FlowDeckForm(secondService, qrSettings, () => true, () => Task.CompletedTask);
+                qrForm.StartPosition = FormStartPosition.Manual;
+                qrForm.Location = new Point(40, 40);
+                qrForm.Show();
+                var deadline = Environment.TickCount64 + 4000;
+                while (!qrForm.HasQrImage && Environment.TickCount64 < deadline)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(20);
+                }
+                Check(qrForm.HasQrImage, "연결 설정 창 QR 이미지 표시");
+                qrForm.Close();
             }
         }
         finally
