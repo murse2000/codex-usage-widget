@@ -101,6 +101,10 @@ internal sealed class UsageForm : GlassForm
     private readonly WidgetSettings settings = LoadSettings();
     private readonly UsageHistoryStore usageHistory = new();
     private readonly PerformanceDiagnostics diagnostics = new();
+    private readonly FlowDeckService flowDeck;
+    private ToolStripMenuItem? flowDeckEnabledItem;
+    private ToolStripMenuItem? flowDeckStatusItem;
+    private bool updatingFlowDeckMenu;
     private static readonly string SettingsPath = AppPaths.SettingsPath;
     private string? goApiKey;
     private long goKeyGeneration;
@@ -147,6 +151,8 @@ internal sealed class UsageForm : GlassForm
         ClientSize = new Size(252, 158);
         ForeColor = TextColor;
         goApiKey = SecretStore.Unprotect(settings.OpenCodeGoKey);
+        flowDeck = new FlowDeckService(() => settings.FlowDeck);
+        flowDeck.StatusChanged += OnFlowDeckStatusChanged;
         BuildUi();
         ResumeLayout(true);
         BuildTrayMenu();
@@ -162,6 +168,7 @@ internal sealed class UsageForm : GlassForm
         Shown += (_, _) => taskbarBadge.Start();
         Shown += async (_, _) => await RefreshTiboAsync();
         Shown += async (_, _) => await CheckUpdateAsync(false);
+        Shown += async (_, _) => await ApplyFlowDeckSettingsAsync();
         updateTimer.Tick += async (_, _) => await CheckUpdateAsync(false);
         timer.Start();
         tiboTimer.Start();
@@ -334,6 +341,7 @@ internal sealed class UsageForm : GlassForm
                 ApplyGo(goTask.Result, alerts, alertChanges);
             if (settings.ShowClaude) ApplyClaude(claudeTask.Result);
             if (settings.ShowGemini) ApplyGemini(geminiTask.Result, alerts, alertChanges);
+            UpdateFlowDeckUsage();
             RecordUsageHistory(CaptureHistoryPoints(codexSucceeded, goSucceeded, claudeSucceeded, geminiSucceeded));
             var forecasts = UpdateForecast();
             var paceAlert = FindPaceAlert(forecasts);
@@ -1305,6 +1313,32 @@ internal sealed class UsageForm : GlassForm
         services.DropDownItems.Add(new ToolStripSeparator());
         services.DropDownItems.Add("OpenCode Go API 키…", null, (_, _) => { ShowWidget(); ShowOpacityPicker(); });
         menu.Items.Add(services);
+        var flowDeckMenu = new ToolStripMenuItem("Flow Deck");
+        flowDeckEnabledItem = new ToolStripMenuItem("연결 사용") { CheckOnClick = true, Checked = settings.FlowDeck.Enabled };
+        flowDeckEnabledItem.CheckedChanged += async (_, _) =>
+        {
+            if (updatingFlowDeckMenu) return;
+            var wanted = flowDeckEnabledItem.Checked;
+            var previous = settings.FlowDeck.Enabled;
+            settings.FlowDeck.Enabled = wanted;
+            if (!SavePosition())
+            {
+                settings.FlowDeck.Enabled = previous;
+                UpdateFlowDeckMenu();
+                return;
+            }
+            UpdateFlowDeckMenu();
+            await ApplyFlowDeckSettingsAsync();
+        };
+        flowDeckStatusItem = new ToolStripMenuItem("상태: 꺼짐") { Enabled = false };
+        flowDeckMenu.DropDownItems.Add(flowDeckEnabledItem);
+        flowDeckMenu.DropDownItems.Add(flowDeckStatusItem);
+        flowDeckMenu.DropDownItems.Add(new ToolStripSeparator());
+        flowDeckMenu.DropDownItems.Add("연결 설정·인증서·토큰…", null, (_, _) => ShowFlowDeckSettings());
+        flowDeckMenu.DropDownItems.Add("프로그램 ID 목록…", null, (_, _) => ShowFlowDeckPrograms());
+        flowDeckMenu.DropDownItems.Add("버튼 편집…", null, (_, _) => ShowFlowDeckLayout());
+        menu.Items.Add(flowDeckMenu);
+        UpdateFlowDeckMenu();
         var monitors = new ToolStripMenuItem("표시 모니터");
         menu.Items.Add(monitors);
         var tibo = new ToolStripMenuItem("Tibo 리셋 예고");
@@ -1346,6 +1380,7 @@ internal sealed class UsageForm : GlassForm
             if (claudeItem.Checked != settings.ShowClaude) claudeItem.Checked = settings.ShowClaude;
             if (goItem.Checked != settings.ShowOpenCodeGo) goItem.Checked = settings.ShowOpenCodeGo;
             if (geminiItem.Checked != settings.ShowGemini) geminiItem.Checked = settings.ShowGemini;
+            UpdateFlowDeckMenu();
             while (monitors.DropDownItems.Count > 0) monitors.DropDownItems[0].Dispose();
             foreach (var screen in Screen.AllScreens)
             {
@@ -1438,6 +1473,8 @@ internal sealed class UsageForm : GlassForm
             settings.QuietHours ??= new();
             settings.QuietHours.Normalize();
             settings.TiboAlertKeys ??= new();
+            settings.FlowDeck ??= new();
+            settings.FlowDeck.Normalize();
             // 알림 키에 서비스 접두사를 붙이기 전에 저장된 기록을 옮긴다.
             foreach (var legacy in new[] { "300", "10080" })
                 if (settings.Alerts.Remove(legacy, out var state) && !settings.Alerts.ContainsKey("codex:" + legacy))
@@ -1486,6 +1523,7 @@ internal sealed class UsageForm : GlassForm
         public bool TiboAlertsEnabled { get; set; } = true;
         public HashSet<string> TiboAlertKeys { get; set; } = new();
         public string? DeclinedUpdateVersion { get; set; }
+        public FlowDeckSettings FlowDeck { get; set; } = new();
     }
 
     private void SetService(bool? codex = null, bool? claude = null, bool? go = null, bool? gemini = null)
@@ -1513,6 +1551,7 @@ internal sealed class UsageForm : GlassForm
         FitUsageLayout();
         UpdateTrayText();
         taskbarBadge.Update(TaskbarRows(), AnyServiceStale());
+        UpdateFlowDeckUsage();
         if ((codex == true && codexUsage is null) || (claude == true && claudeWindows is null)
             || (go == true && goWindows is null) || (gemini == true && geminiWindows is null)) _ = RefreshUsageAsync();
     }
@@ -1577,6 +1616,7 @@ internal sealed class UsageForm : GlassForm
         UpdateTrayText();
         taskbarBadge.Update(TaskbarRows(), AnyServiceStale());
         RefreshOpenPickerAvailability();
+        UpdateFlowDeckUsage();
         return null;
     }
 
@@ -1611,7 +1651,112 @@ internal sealed class UsageForm : GlassForm
         UpdateTrayText();
         taskbarBadge.Update(TaskbarRows(), AnyServiceStale());
         RefreshOpenPickerAvailability();
+        UpdateFlowDeckUsage();
         return null;
+    }
+
+    private UsageAdapterInput BuildFlowDeckUsageInput()
+    {
+        UsageWindowSnapshot? primary = null;
+        UsageWindowSnapshot? secondary = null;
+        if (codexUsage is { } codex)
+        {
+            primary = new UsageWindowSnapshot(codex.Primary.UsedPercent, codex.Primary.DurationMinutes, codex.Primary.ResetsAt);
+            if (codex.Secondary is { } second)
+                secondary = new UsageWindowSnapshot(second.UsedPercent, second.DurationMinutes, second.ResetsAt);
+        }
+        return new UsageAdapterInput
+        {
+            ShowCodex = settings.ShowCodex,
+            CodexPrimary = primary,
+            CodexSecondary = secondary,
+            CodexStale = codexStale,
+            CodexIsCodexOnly = false,
+            ShowGo = settings.ShowOpenCodeGo,
+            GoWindows = goWindows?.ToArray(),
+            GoStale = goStale,
+            GoAuthFailed = goAuthFailed,
+            GoRateLimited = goRateLimited,
+            ShowClaude = settings.ShowClaude,
+            ClaudeWindows = claudeWindows?.ToArray(),
+            ClaudeStale = claudeStale,
+            ClaudeAuthFailed = claudeAuthFailed,
+            ClaudeRateLimited = claudeRateLimited,
+            ShowGemini = settings.ShowGemini,
+            GeminiWindows = geminiWindows?.ToArray(),
+            GeminiStale = geminiStale,
+            GeminiAuthFailed = geminiAuthFailed,
+            GeminiRateLimited = geminiRateLimited,
+        };
+    }
+
+    private void UpdateFlowDeckUsage()
+    {
+        try { flowDeck.UpdateUsage(BuildFlowDeckUsageInput()); }
+        catch (Exception) { }
+    }
+
+    private void OnFlowDeckStatusChanged()
+    {
+        if (IsDisposed || Disposing || closing || !IsHandleCreated) return;
+        try { BeginInvoke((Action)UpdateFlowDeckMenu); }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException) { }
+    }
+
+    private void UpdateFlowDeckMenu()
+    {
+        if (flowDeckEnabledItem is null || flowDeckStatusItem is null) return;
+        updatingFlowDeckMenu = true;
+        try { flowDeckEnabledItem.Checked = settings.FlowDeck.Enabled; }
+        finally { updatingFlowDeckMenu = false; }
+        flowDeckStatusItem.Text = "상태: " + flowDeck.StatusText;
+    }
+
+    private async Task ApplyFlowDeckSettingsAsync()
+    {
+        try { await flowDeck.RestartAsync(); }
+        catch (Exception) { }
+        if (!IsDisposed) UpdateFlowDeckMenu();
+    }
+
+    private void ShowFlowDeckSettings()
+    {
+        if (OwnedForms.OfType<FlowDeckForm>().FirstOrDefault(form => !form.IsDisposed) is { } existing)
+        {
+            existing.BringToFront();
+            existing.Activate();
+            return;
+        }
+        var form = new FlowDeckForm(flowDeck, settings.FlowDeck, SavePosition, ApplyFlowDeckSettingsAsync)
+        { TopMost = TopMost };
+        form.Show(this);
+        form.BringToFront();
+    }
+
+    private void ShowFlowDeckPrograms()
+    {
+        if (OwnedForms.OfType<ProgramIdsForm>().FirstOrDefault(form => !form.IsDisposed) is { } existing)
+        {
+            existing.BringToFront();
+            existing.Activate();
+            return;
+        }
+        var form = new ProgramIdsForm(flowDeck.Programs) { TopMost = TopMost };
+        form.Show(this);
+        form.BringToFront();
+    }
+
+    private void ShowFlowDeckLayout()
+    {
+        if (OwnedForms.OfType<FlowDeckLayoutForm>().FirstOrDefault(form => !form.IsDisposed) is { } existing)
+        {
+            existing.BringToFront();
+            existing.Activate();
+            return;
+        }
+        var form = new FlowDeckLayoutForm(flowDeck) { TopMost = TopMost };
+        form.Show(this);
+        form.BringToFront();
     }
 
     private void ShowUsageHistory()
@@ -1981,6 +2126,8 @@ internal sealed class UsageForm : GlassForm
             goClient.Dispose();
             claudeClient.Dispose();
             StopCodex();
+            flowDeck.StatusChanged -= OnFlowDeckStatusChanged;
+            flowDeck.Dispose();
             updateTimer.Stop();
             updateTimer.Dispose();
             SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged;

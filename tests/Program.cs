@@ -48,6 +48,16 @@ internal static class Program
             if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             return;
         }
+        if (args.Contains("--flow-deck-live"))
+        {
+            FlowDeckVerification.RunLive(args);
+            return;
+        }
+        if (args.Contains("--flow-deck"))
+        {
+            FlowDeckVerification.Run();
+            return;
+        }
         if (args.Contains("--tibo-delivery"))
         {
             TiboVerification.VerifyDelivery();
