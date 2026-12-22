@@ -31,6 +31,7 @@ internal static class DeckProtocol
 {
     internal const int Version = 1;
     internal const int MaxMessageBytes = 64 * 1024;
+    internal const int MaxIconImageLength = 8192;
     internal const int MaxTiles = 60;
     internal const int MaxServiceCount = 12;
     internal const int MaxLimitsPerService = 3;
@@ -187,6 +188,11 @@ internal static class DeckProtocol
         {
             if (!TryValidateTile(tile, out error)) return false;
         }
+        if (Encoding.UTF8.GetByteCount(SerializeOffer(profile, tiles)) > MaxMessageBytes)
+        {
+            error = "배치가 64KB 제한을 넘습니다. 이미지 아이콘 수나 크기를 줄이세요.";
+            return false;
+        }
         error = "";
         return true;
     }
@@ -238,7 +244,32 @@ internal static class DeckProtocol
                 if (tile.Value.Length != 0) { error = "이 버튼 종류의 값은 비어 있어야 합니다."; return false; }
                 break;
         }
+        if (!TryValidateImage(tile.Image, out error)) return false;
         error = "";
+        return true;
+    }
+
+    internal static bool TryValidateImage(string? image, out string error)
+    {
+        error = "";
+        if (string.IsNullOrEmpty(image)) return true;
+        if (image.Length > MaxIconImageLength)
+        {
+            error = "아이콘 이미지는 8KB 이하의 PNG만 사용할 수 있습니다.";
+            return false;
+        }
+        byte[] data;
+        try { data = Convert.FromBase64String(image); }
+        catch (FormatException)
+        {
+            error = "아이콘 이미지 형식을 확인하세요.";
+            return false;
+        }
+        if (data.Length < 8 || data[0] != 0x89 || data[1] != 0x50 || data[2] != 0x4E || data[3] != 0x47)
+        {
+            error = "아이콘은 PNG 이미지만 사용할 수 있습니다.";
+            return false;
+        }
         return true;
     }
 
@@ -263,7 +294,17 @@ internal static class DeckProtocol
             error = "버튼 너비를 확인하세요.";
             return false;
         }
-        var candidate = new DeckTile(name, icon, kind, value, span);
+        var image = "";
+        if (element.TryGetProperty("image", out var imageElement))
+        {
+            if (imageElement.ValueKind != JsonValueKind.String)
+            {
+                error = "아이콘 이미지 형식을 확인하세요.";
+                return false;
+            }
+            image = imageElement.GetString()!;
+        }
+        var candidate = new DeckTile(name, icon, kind, value, span, image);
         if (!TryValidateTile(candidate, out error)) return false;
         tile = candidate;
         return true;
@@ -384,6 +425,7 @@ internal static class DeckProtocol
             writer.WriteString("kind", tile.Kind);
             writer.WriteString("value", tile.Value);
             writer.WriteNumber("span", tile.Span);
+            if (!string.IsNullOrEmpty(tile.Image)) writer.WriteString("image", tile.Image);
             writer.WriteEndObject();
         }
         writer.WriteEndArray();

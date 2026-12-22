@@ -10,7 +10,7 @@
     <RootNamespace>CodexUsageWidget</RootNamespace>
     <ApplicationIcon>assets\Widget.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.4.50</Version>
+    <Version>1.4.51</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
   <ItemGroup>
@@ -22,6 +22,7 @@
     <Compile Remove="tests\**\*.cs" />
     <EmbeddedResource Include="assets\Widget.ico" LogicalName="CodexUsageWidget.Widget.ico" />
     <EmbeddedResource Include="assets\openai.png" LogicalName="CodexUsageWidget.openai.png" />
+    <EmbeddedResource Include="assets\MaterialIconsRound-Regular.otf" LogicalName="CodexUsageWidget.MaterialIconsRound-Regular.otf" />
     <EmbeddedResource Include="InstallUpdate.ps1" LogicalName="CodexUsageWidget.InstallUpdate.ps1" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing.Drawing2D;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -26,6 +27,8 @@ internal static class FlowDeckVerification
         VerifyLayoutGridEditing();
         VerifyCanvasEditing();
         VerifyQr();
+        VerifyMaterialIcons();
+        VerifyIconImages();
         VerifyFormsSmoke();
         Console.WriteLine($"Flow Deck 검증 통과: {checks}개");
     }
@@ -1516,6 +1519,88 @@ internal static class FlowDeckVerification
     {
         try { FlowDeckQr.CreatePayload(address, pin, token); return true; }
         catch (ArgumentException) { return false; }
+    }
+
+    private static void VerifyMaterialIcons()
+    {
+        foreach (var icon in DeckProtocol.Icons)
+        {
+            if (icon is "chrome" or "code" or "term") continue;
+            Check(MaterialIcons.TryGetGlyph(icon, out _), "Material 아이콘 매핑: " + icon);
+            using var bitmap = new Bitmap(32, 32);
+            using (var graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.Clear(Color.Transparent);
+                Check(MaterialIcons.DrawGlyph(graphics, icon, 16, 16, 27f, Color.Black), "Material 아이콘 그리기: " + icon);
+            }
+            var colored = 0;
+            for (var y = 0; y < bitmap.Height; y++)
+                for (var x = 0; x < bitmap.Width; x++)
+                    if (bitmap.GetPixel(x, y).A > 0) colored++;
+            Check(colored > 20, "Material 아이콘 픽셀 표시: " + icon);
+        }
+        Check(MaterialIcons.Tint("folder") == Color.FromArgb(0xff, 0xbb, 0x06)
+            && MaterialIcons.Tint("note") == Color.FromArgb(0x08, 0x7c, 0xff)
+            && MaterialIcons.Tint("moon") == Color.FromArgb(0x88, 0x53, 0xff)
+            && MaterialIcons.Tint("mic") == Color.FromArgb(0xe7, 0x4e, 0x59)
+            && MaterialIcons.Tint("copy") == Color.FromArgb(0x3a, 0x45, 0x59), "Android와 같은 아이콘 색상");
+    }
+
+    private static void VerifyIconImages()
+    {
+        using var source = new Bitmap(120, 60);
+        using (var graphics = Graphics.FromImage(source))
+        {
+            graphics.Clear(Color.Transparent);
+            using var brush = new LinearGradientBrush(new Point(0, 0), new Point(120, 60), Color.OrangeRed, Color.RoyalBlue);
+            graphics.FillEllipse(brush, 10, 5, 100, 50);
+        }
+        Check(FlowDeckIconImage.TryFromImage(source, out var encoded, out var error), "이미지 아이콘 변환: " + error);
+        Check(encoded.Length <= DeckProtocol.MaxIconImageLength, "이미지 아이콘 8KB 이하");
+        Check(DeckProtocol.TryValidateImage(encoded, out _), "변환된 이미지 아이콘 검증");
+        using (var decoded = FlowDeckIconImage.TryDecode(encoded))
+        {
+            Check(decoded is not null && decoded.Width == decoded.Height && decoded.Width <= 48, "이미지 아이콘 정사각형 48px 이하");
+        }
+
+        var tileWithImage = new DeckTile("로고", "star", "launch", "chrome", 1, encoded);
+        Check(DeckProtocol.TryValidateTile(tileWithImage, out _), "이미지 아이콘 타일 검증");
+        Check(DeckProtocol.TryValidateOffer(0, new[] { tileWithImage }, out _), "이미지 아이콘 offer 검증");
+        var offer = DeckProtocol.SerializeOffer(0, new[] { tileWithImage });
+        Check(offer.Contains("\"image\":\"", StringComparison.Ordinal), "offer에 이미지 아이콘 포함");
+        Check(DeckProtocol.TryParse(DeckProtocol.SerializeLayout(0, new[] { tileWithImage }), out var parsed,
+            out _) && parsed.Tiles[0].Image == encoded && parsed.Tiles[0].Icon == "star", "이미지 아이콘 layout 왕복");
+        Check(!DeckProtocol.TryParse(
+            """{"v":1,"type":"layout","profile":0,"tiles":[{"name":"로고","icon":"star","kind":"launch","value":"chrome","span":1,"image":123}]}""",
+            out _, out _), "숫자 이미지 필드 거부");
+
+        Check(!DeckProtocol.TryValidateImage("AAAA", out _), "PNG가 아닌 이미지 거부");
+        Check(!DeckProtocol.TryValidateImage("not base64!!", out _), "잘못된 base64 이미지 거부");
+        Check(!DeckProtocol.TryValidateImage(new string('A', DeckProtocol.MaxIconImageLength + 4), out _), "이미지 길이 제한");
+
+        var root = TempDirectory();
+        try
+        {
+            var store = new FlowDeckStore(root);
+            var layouts = new LayoutStore(store);
+            Check(layouts.SaveFromTablet(0, new[] { tileWithImage }), "이미지 아이콘 layout 저장");
+            var saved = layouts.Load(0);
+            Check(saved is not null && saved[0].Image == encoded, "이미지 아이콘 layout 불러오기");
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { }
+        }
+
+        // 64KiB 메시지 제한: 큰 이미지 아이콘을 여러 개 넣은 제안은 거부한다.
+        var bigBytes = new byte[6000];
+        bigBytes[0] = 0x89; bigBytes[1] = 0x50; bigBytes[2] = 0x4E; bigBytes[3] = 0x47;
+        var bigImage = Convert.ToBase64String(bigBytes);
+        Check(bigImage.Length <= DeckProtocol.MaxIconImageLength, "테스트 이미지 길이");
+        var bigTiles = Enumerable.Range(0, 10)
+            .Select(_ => new DeckTile("로고", "star", "launch", "chrome", 1, bigImage)).ToArray();
+        Check(!DeckProtocol.TryValidateOffer(0, bigTiles, out var sizeError) && sizeError.Contains("64KB"),
+            "이미지 아이콘으로 64KiB 초과 제안 거부");
     }
 
     private static void VerifyFormsSmoke()

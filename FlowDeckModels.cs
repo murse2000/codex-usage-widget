@@ -24,7 +24,7 @@ internal sealed class FlowDeckSettings
     }
 }
 
-internal sealed record DeckTile(string Name, string Icon, string Kind, string Value, int Span);
+internal sealed record DeckTile(string Name, string Icon, string Kind, string Value, int Span, string Image = "");
 
 internal sealed record DeckLimit(string Period, int? Remaining, long? ResetAt);
 

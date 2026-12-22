@@ -158,6 +158,7 @@ internal sealed class DeckLayoutCanvas : Control
     private bool moving;
     private Point downPoint;
     private Point dragPoint;
+    private readonly Dictionary<string, Image?> imageCache = new(StringComparer.Ordinal);
 
     internal DeckLayoutCanvas()
     {
@@ -505,7 +506,21 @@ internal sealed class DeckLayoutCanvas : Control
         g.FillPath(fill, path);
         g.DrawPath(border, path);
 
-        DrawIcon(g, new RectangleF(rect.Left, rect.Top + 5, rect.Width, 30), tile.Icon);
+        var iconArea = new RectangleF(rect.Left, rect.Top + 5, rect.Width, 30);
+        if (!string.IsNullOrEmpty(tile.Image) && TryGetImage(tile.Image) is { } custom)
+        {
+            var target = Math.Min(30f, Math.Min(iconArea.Width - 6f, iconArea.Height));
+            var x = rect.Left + (rect.Width - target) / 2f;
+            var y = rect.Top + 5f + (30f - target) / 2f;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(custom, new RectangleF(x, y, target, target));
+            g.PixelOffsetMode = PixelOffsetMode.Default;
+        }
+        else
+        {
+            DrawIcon(g, iconArea, tile.Icon);
+        }
 
         using var ink = new SolidBrush(Ink);
         using var nameFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
@@ -530,6 +545,24 @@ internal sealed class DeckLayoutCanvas : Control
         }
     }
 
+    private Image? TryGetImage(string imageBase64)
+    {
+        if (imageCache.TryGetValue(imageBase64, out var cached)) return cached;
+        var image = FlowDeckIconImage.TryDecode(imageBase64);
+        imageCache[imageBase64] = image;
+        return image;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            foreach (var image in imageCache.Values) image?.Dispose();
+            imageCache.Clear();
+        }
+        base.Dispose(disposing);
+    }
+
     private static GraphicsPath Rounded(Rectangle rect, int radius)
     {
         var path = new GraphicsPath();
@@ -551,83 +584,61 @@ internal sealed class DeckLayoutCanvas : Control
     {
         var cx = area.Left + area.Width / 2f;
         var cy = area.Top + area.Height / 2f;
+        // Android Surface.kt의 Glyph()와 같은 커스텀 아이콘을 사용한다.
         switch (icon)
         {
-            case "chrome": DrawChrome(g, cx, cy, 13.5f); return;
+            case "chrome": DrawChrome(g, cx, cy, 14.5f); return;
             case "code": DrawCode(g, cx, cy); return;
             case "term": DrawTerm(g, cx, cy); return;
-            case "music": DrawMusic(g, cx, cy); return;
-            case "play": DrawPlay(g, cx, cy); return;
-            case "media": DrawNext(g, cx, cy); return;
-            case "mute": DrawSpeaker(g, cx, cy, true); return;
-            case "volume": DrawSpeaker(g, cx, cy, false); return;
         }
-        var (glyph, color) = icon switch
-        {
-            "folder" => ("\uE8B7", Color.FromArgb(226, 160, 20)),
-            "note" => ("\uE8A5", Color.FromArgb(43, 124, 211)),
-            "calc" => ("\uE8EF", Ink),
-            "copy" => ("\uE8C8", Ink),
-            "paste" => ("\uE77F", Ink),
-            "cut" => ("\uE8C6", Ink),
-            "save" => ("\uE74E", Color.FromArgb(43, 124, 211)),
-            "shot" => ("\uE722", Ink),
-            "mic" => ("\uE720", Color.FromArgb(231, 78, 89)),
-            "moon" => ("\uE708", Color.FromArgb(136, 83, 255)),
-            "key" => ("\uE765", Ink),
-            "star" => ("\uE734", Color.FromArgb(226, 160, 20)),
-            "back" => ("\uE7A7", Ink),
-            "find" => ("\uE721", Ink),
-            _ => ("\uE734", Ink),
-        };
-        using var font = new Font("Segoe MDL2 Assets", 24f, FontStyle.Regular, GraphicsUnit.Pixel);
-        using var brush = new SolidBrush(color);
-        using var center = new StringFormat
-        {
-            Alignment = StringAlignment.Center,
-            LineAlignment = StringAlignment.Center,
-            FormatFlags = StringFormatFlags.NoWrap,
-        };
-        g.DrawString(glyph, font, brush, new RectangleF(cx - 20, cy - 20, 40, 40), center);
+        if (!MaterialIcons.DrawGlyph(g, icon, cx, cy + 0.5f, 27f, MaterialIcons.Tint(icon)))
+            MaterialIcons.DrawGlyph(g, "star", cx, cy + 0.5f, 27f, MaterialIcons.Tint("star"));
     }
 
     private static void DrawChrome(Graphics g, float cx, float cy, float radius)
     {
-        var rect = new RectangleF(cx - radius, cy - radius, radius * 2, radius * 2);
-        using var red = new Pen(Color.FromArgb(234, 67, 53), 4.6f);
-        using var yellow = new Pen(Color.FromArgb(251, 188, 5), 4.6f);
-        using var green = new Pen(Color.FromArgb(52, 168, 83), 4.6f);
-        g.DrawArc(red, rect, 150, 120);
-        g.DrawArc(yellow, rect, 270, 120);
-        g.DrawArc(green, rect, 30, 120);
-        using var blue = new SolidBrush(Color.FromArgb(66, 133, 244));
-        g.FillEllipse(blue, cx - 6.5f, cy - 6.5f, 13f, 13f);
-        using var ring = new Pen(Color.White, 2f);
-        g.DrawEllipse(ring, cx - 6.5f, cy - 6.5f, 13f, 13f);
+        var diameter = radius * 2f;
+        var rect = new RectangleF(cx - radius, cy - radius, diameter, diameter);
+        using (var red = new SolidBrush(Color.FromArgb(0xed, 0x41, 0x36)))
+            g.FillPie(red, rect.X, rect.Y, rect.Width, rect.Height, 210f, 120.3f);
+        using (var yellow = new SolidBrush(Color.FromArgb(0xff, 0xbc, 0x10)))
+            g.FillPie(yellow, rect.X, rect.Y, rect.Width, rect.Height, 330f, 120.3f);
+        using (var green = new SolidBrush(Color.FromArgb(0x16, 0xac, 0x64)))
+            g.FillPie(green, rect.X, rect.Y, rect.Width, rect.Height, 90f, 120.3f);
+        var whiteRadius = diameter * 0.235f;
+        using (var white = new SolidBrush(Color.White))
+            g.FillEllipse(white, cx - whiteRadius, cy - whiteRadius, whiteRadius * 2f, whiteRadius * 2f);
+        var blueRadius = diameter * 0.193f;
+        using (var blue = new SolidBrush(Color.FromArgb(0x08, 0x7c, 0xff)))
+            g.FillEllipse(blue, cx - blueRadius, cy - blueRadius, blueRadius * 2f, blueRadius * 2f);
     }
 
     private static void DrawCode(Graphics g, float cx, float cy)
     {
-        var left = cx - 14f;
-        var top = cy - 14f;
-        PointF P(float x, float y) => new(left + x * 28f, top + y * 28f);
+        const float size = 28f;
+        var left = cx - size / 2f;
+        var top = cy - size / 2f;
+        PointF P(float x, float y) => new(left + x * size, top + y * size);
         using var path = new GraphicsPath { FillMode = FillMode.Winding };
         path.AddPolygon(new[]
         {
             P(0f, .3f), P(.14f, .2f), P(.77f, .68f), P(.77f, .32f), P(.14f, .8f),
             P(0f, .7f), P(.75f, 0f), P(1f, .11f), P(1f, .89f), P(.75f, 1f),
         });
-        using var fill = new SolidBrush(Color.FromArgb(0, 122, 204));
-        g.FillPath(fill, path);
+        using var gradient = new LinearGradientBrush(
+            new PointF(left, top), new PointF(left + size, top + size),
+            Color.FromArgb(0x00, 0xbc, 0xfd), Color.FromArgb(0x05, 0x68, 0xc5));
+        g.FillPath(gradient, path);
     }
 
     private static void DrawTerm(Graphics g, float cx, float cy)
     {
-        var rect = new Rectangle((int)(cx - 18), (int)(cy - 14), 36, 28);
-        using var path = Rounded(rect, 7);
-        using var fill = new SolidBrush(Ink);
+        const float size = 28f;
+        var rect = new Rectangle((int)Math.Round(cx - size / 2f), (int)Math.Round(cy - size / 2f), (int)size, (int)size);
+        using var path = Rounded(rect, 5);
+        using var fill = new SolidBrush(Color.FromArgb(0x18, 0x22, 0x35));
         g.FillPath(fill, path);
-        using var font = new Font("Consolas", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font("Segoe UI", size * 0.48f, FontStyle.Bold, GraphicsUnit.Pixel);
         using var text = new SolidBrush(Color.White);
         using var center = new StringFormat
         {
@@ -635,62 +646,7 @@ internal sealed class DeckLayoutCanvas : Control
             LineAlignment = StringAlignment.Center,
             FormatFlags = StringFormatFlags.NoWrap,
         };
-        g.DrawString(">_", font, text, rect, center);
-    }
-
-    private static void DrawMusic(Graphics g, float cx, float cy)
-    {
-        using var fill = new SolidBrush(Ink);
-        using var pen = new Pen(Ink, 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.FillEllipse(fill, cx - 11f, cy + 2f, 9f, 7f);
-        g.DrawLine(pen, cx - 2.8f, cy + 5f, cx - 2.8f, cy - 12f);
-        g.DrawLine(pen, cx - 2.8f, cy - 12f, cx + 10f, cy - 9f);
-        g.DrawLine(pen, cx + 10f, cy - 9f, cx + 10f, cy + 2f);
-        g.FillEllipse(fill, cx + 1.6f, cy - 1f, 8.4f, 6.5f);
-    }
-
-    private static void DrawPlay(Graphics g, float cx, float cy)
-    {
-        using var fill = new SolidBrush(Ink);
-        g.FillPolygon(fill, new[]
-        {
-            new PointF(cx - 6f, cy - 9f), new PointF(cx + 9f, cy), new PointF(cx - 6f, cy + 9f),
-        });
-    }
-
-    private static void DrawNext(Graphics g, float cx, float cy)
-    {
-        using var fill = new SolidBrush(Ink);
-        g.FillPolygon(fill, new[]
-        {
-            new PointF(cx - 10f, cy - 8f), new PointF(cx + 2f, cy), new PointF(cx - 10f, cy + 8f),
-        });
-        g.FillRectangle(fill, cx + 5f, cy - 8f, 3.2f, 16f);
-    }
-
-    private static void DrawSpeaker(Graphics g, float cx, float cy, bool muted)
-    {
-        using var fill = new SolidBrush(Ink);
-        g.FillPolygon(fill, new[]
-        {
-            new PointF(cx - 12f, cy - 4f), new PointF(cx - 7f, cy - 4f), new PointF(cx - 1f, cy - 9.5f),
-            new PointF(cx - 1f, cy + 9.5f), new PointF(cx - 7f, cy + 4f), new PointF(cx - 12f, cy + 4f),
-        });
-        using var pen = new Pen(muted ? Color.FromArgb(231, 78, 89) : Ink, 2.2f)
-        {
-            StartCap = LineCap.Round,
-            EndCap = LineCap.Round,
-        };
-        if (muted)
-        {
-            g.DrawLine(pen, cx + 3f, cy - 4.5f, cx + 11f, cy + 4.5f);
-            g.DrawLine(pen, cx + 11f, cy - 4.5f, cx + 3f, cy + 4.5f);
-        }
-        else
-        {
-            g.DrawArc(pen, cx - 3f, cy - 6f, 12f, 12f, -50f, 100f);
-            g.DrawArc(pen, cx - 3f, cy - 11f, 22f, 22f, -50f, 100f);
-        }
+        g.DrawString(">_", font, text, new RectangleF(rect.X, rect.Y - 0.5f, rect.Width, rect.Height), center);
     }
 
     private static string Caption(DeckTile tile) => tile.Kind switch
@@ -993,6 +949,10 @@ internal sealed class TileEditorForm : Form
     private readonly NumericUpDown spanBox = new();
     private readonly Label errorLabel = new();
     private readonly Label valueLabel = new();
+    private readonly PictureBox imagePreview = new();
+    private readonly Button clearImageButton = new();
+    private string selectedImage = "";
+    private bool loading = true;
 
     internal DeckTile? Result { get; private set; }
 
@@ -1007,14 +967,14 @@ internal sealed class TileEditorForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(430, 330);
+        ClientSize = new Size(560, 356);
         BackColor = Color.FromArgb(244, 248, 255);
         ForeColor = WidgetFormStyle.TextColor;
         Font = new Font("Segoe UI", 9f);
 
         Controls.Add(LabelAt("이름 (1~16자)", 16, 20));
         nameBox.Location = new Point(150, 16);
-        nameBox.Width = 250;
+        nameBox.Width = 330;
         nameBox.MaxLength = 16;
         Controls.Add(nameBox);
 
@@ -1022,33 +982,57 @@ internal sealed class TileEditorForm : Form
         kindBox.DropDownStyle = ComboBoxStyle.DropDownList;
         foreach (var kind in DeckProtocol.Kinds) kindBox.Items.Add(KindLabel(kind));
         kindBox.Location = new Point(150, 50);
-        kindBox.Width = 250;
+        kindBox.Width = 330;
         kindBox.SelectedIndexChanged += (_, _) => UpdateValueInputs();
         Controls.Add(kindBox);
 
-        Controls.Add(LabelAt("아이콘", 16, 88));
+        Controls.Add(LabelAt("기본 아이콘", 16, 88));
         iconBox.DropDownStyle = ComboBoxStyle.DropDownList;
         foreach (var icon in DeckProtocol.Icons) iconBox.Items.Add(icon);
         iconBox.Location = new Point(150, 84);
-        iconBox.Width = 250;
+        iconBox.Width = 150;
+        iconBox.SelectedIndexChanged += (_, _) =>
+        {
+            if (loading) return;
+            selectedImage = "";
+            UpdateImagePreview();
+        };
         Controls.Add(iconBox);
+        var selectImage = new Button { Text = "이미지 선택…", Location = new Point(308, 83), Size = new Size(104, 28) };
+        selectImage.Click += (_, _) => SelectImage();
+        Controls.Add(selectImage);
+        imagePreview.Location = new Point(424, 82);
+        imagePreview.Size = new Size(48, 48);
+        imagePreview.BackColor = Color.White;
+        imagePreview.BorderStyle = BorderStyle.FixedSingle;
+        imagePreview.SizeMode = PictureBoxSizeMode.Zoom;
+        Controls.Add(imagePreview);
+        clearImageButton.Text = "해제";
+        clearImageButton.Location = new Point(480, 83);
+        clearImageButton.Size = new Size(64, 28);
+        clearImageButton.Click += (_, _) =>
+        {
+            selectedImage = "";
+            UpdateImagePreview();
+        };
+        Controls.Add(clearImageButton);
 
         valueLabel.Text = "값";
         valueLabel.AutoSize = true;
-        valueLabel.Location = new Point(16, 122);
+        valueLabel.Location = new Point(16, 140);
         Controls.Add(valueLabel);
-        valueBox.Location = new Point(150, 118);
-        valueBox.Width = 250;
+        valueBox.Location = new Point(150, 136);
+        valueBox.Width = 330;
         valueBox.MaxLength = 64;
         Controls.Add(valueBox);
         commandBox.DropDownStyle = ComboBoxStyle.DropDownList;
         foreach (var command in DeckProtocol.TransportCommands) commandBox.Items.Add(command);
-        commandBox.Location = new Point(150, 118);
-        commandBox.Width = 250;
+        commandBox.Location = new Point(150, 136);
+        commandBox.Width = 330;
         Controls.Add(commandBox);
 
-        Controls.Add(LabelAt("너비 (1~6칸)", 16, 156));
-        spanBox.Location = new Point(150, 152);
+        Controls.Add(LabelAt("너비 (1~6칸)", 16, 174));
+        spanBox.Location = new Point(150, 170);
         spanBox.Width = 80;
         spanBox.Minimum = 1;
         spanBox.Maximum = 6;
@@ -1057,21 +1041,23 @@ internal sealed class TileEditorForm : Form
 
         var note = new Label
         {
-            Location = new Point(16, 188),
-            Size = new Size(400, 48),
+            Location = new Point(16, 206),
+            Size = new Size(526, 54),
             ForeColor = WidgetFormStyle.Muted,
-            Text = "단축키 예: Ctrl+C, Win+Shift+S, F5\r\n프로그램 값은 PC 프로그램 ID 목록에 등록된 ID만 허용합니다.\r\n미디어·볼륨 위젯은 최소 2칸이며 값은 비워 둡니다.",
+            Text = "단축키 예: Ctrl+C, Win+Shift+S, F5 · 미디어·볼륨 위젯은 최소 2칸이며 값은 비워 둡니다.\r\n" +
+                "이미지 선택 시 48px 이하 PNG로 자동 변환되어 기본 아이콘 대신 표시됩니다. 기본 아이콘을 고르면 이미지가 해제됩니다.\r\n" +
+                "이미지 아이콘은 1개 8KB 이하이며 전체 배치는 64KB를 넘을 수 없습니다.",
         };
         Controls.Add(note);
 
-        errorLabel.Location = new Point(16, 244);
-        errorLabel.Size = new Size(400, 36);
+        errorLabel.Location = new Point(16, 262);
+        errorLabel.Size = new Size(526, 32);
         errorLabel.ForeColor = Color.FromArgb(196, 55, 68);
         Controls.Add(errorLabel);
 
-        var save = new Button { Text = "저장", Location = new Point(250, 288), Size = new Size(74, 30) };
+        var save = new Button { Text = "저장", Location = new Point(376, 310), Size = new Size(74, 30) };
         save.Click += (_, _) => SaveTile();
-        var cancel = new Button { Text = "취소", Location = new Point(332, 288), Size = new Size(74, 30) };
+        var cancel = new Button { Text = "취소", Location = new Point(458, 310), Size = new Size(74, 30) };
         cancel.Click += (_, _) => DialogResult = DialogResult.Cancel;
         Controls.Add(save);
         Controls.Add(cancel);
@@ -1084,6 +1070,7 @@ internal sealed class TileEditorForm : Form
             valueBox.Text = old.Value;
             commandBox.SelectedItem = old.Value;
             spanBox.Value = Math.Clamp(old.Span, 1, 6);
+            selectedImage = old.Image ?? "";
         }
         else
         {
@@ -1091,9 +1078,46 @@ internal sealed class TileEditorForm : Form
             iconBox.SelectedItem = "star";
             commandBox.SelectedIndex = 0;
         }
+        loading = false;
         UpdateValueInputs();
+        UpdateImagePreview();
         Shown += (_, _) => { Activate(); BringToFront(); };
+        FormClosed += (_, _) =>
+        {
+            imagePreview.Image?.Dispose();
+            imagePreview.Image = null;
+        };
         ResumeLayout(true);
+    }
+
+    private void SelectImage()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "아이콘 이미지 선택",
+            Filter = "이미지 파일 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif",
+            CheckFileExists = true,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (!FlowDeckIconImage.TryFromFile(dialog.FileName, out var encoded, out var error))
+        {
+            errorLabel.Text = error;
+            return;
+        }
+        selectedImage = encoded;
+        errorLabel.Text = "";
+        UpdateImagePreview();
+    }
+
+    private void UpdateImagePreview()
+    {
+        var previous = imagePreview.Image;
+        imagePreview.Image = null;
+        previous?.Dispose();
+        if (selectedImage.Length > 0)
+            imagePreview.Image = FlowDeckIconImage.TryDecode(selectedImage);
+        clearImageButton.Enabled = selectedImage.Length > 0;
+        imagePreview.Invalidate();
     }
 
     private static Label LabelAt(string text, int x, int y) => new()
@@ -1150,7 +1174,8 @@ internal sealed class TileEditorForm : Form
             "mic" or "focus" or "media" or "volume" => "",
             _ => valueBox.Text.Trim(),
         };
-        var tile = new DeckTile(nameBox.Text.Trim(), iconBox.SelectedItem as string ?? "star", kind, value, (int)spanBox.Value);
+        var tile = new DeckTile(nameBox.Text.Trim(), iconBox.SelectedItem as string ?? "star", kind, value,
+            (int)spanBox.Value, selectedImage);
         if (!DeckProtocol.TryValidateTile(tile, out var error))
         {
             errorLabel.Text = error;
