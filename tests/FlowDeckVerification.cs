@@ -1517,6 +1517,10 @@ internal static class FlowDeckVerification
         Check(!TryQr("192.168.1.17", pin, token), "포트 없는 주소 QR 거부");
         Check(!TryQr("192.168.1.17:8765", "abc", token), "잘못된 지문 QR 거부");
         Check(!TryQr("192.168.1.17:8765", pin, "short"), "잘못된 토큰 QR 거부");
+        Check(FlowDeckQr.AndroidInstallUrl == "https://github.com/murse2000/Android_streamdeck/releases/latest",
+            "Android 앱 설치 QR 링크");
+        var installPng = FlowDeckQr.CreatePng(FlowDeckQr.AndroidInstallUrl, 6);
+        Check(installPng.Length > 100 && installPng[0] == 0x89 && installPng[1] == 0x50, "Android 앱 설치 QR PNG 생성");
     }
 
     private static bool TryQr(string address, string pin, string token)
@@ -1721,6 +1725,7 @@ internal static class FlowDeckVerification
                     Thread.Sleep(20);
                 }
                 Check(qrForm.HasQrImage, "연결 설정 창 QR 이미지 표시");
+                Check(qrForm.HasInstallQrImage, "연결 설정 창 Android 앱 설치 QR 이미지 표시");
                 qrForm.Close();
             }
         }

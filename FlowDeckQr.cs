@@ -10,6 +10,7 @@ namespace CodexUsageWidget;
 /// </summary>
 internal static class FlowDeckQr
 {
+    internal const string AndroidInstallUrl = "https://github.com/murse2000/Android_streamdeck/releases/latest";
     private static readonly Regex AddressPattern = new("^[a-zA-Z0-9.-]+:[0-9]{1,5}$", RegexOptions.CultureInvariant);
     private static readonly Regex PinPattern = new("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
 

@@ -1,7 +1,8 @@
 namespace CodexUsageWidget;
 
 /// <summary>
-/// 기본 연결 설정 창. QR 코드와 짧은 안내만 보여 주고, 수동·고급 설정은 '고급 설정…' 안에 접어 둔다.
+/// 기본 연결 설정 창. 왼쪽에 PC 연결 QR, 오른쪽에 Android 앱 설치 QR을 함께 보여 주고
+/// 수동·고급 설정은 '고급 설정…' 안에 접어 둔다.
 /// </summary>
 internal sealed class FlowDeckForm : Form
 {
@@ -11,13 +12,16 @@ internal sealed class FlowDeckForm : Form
     private readonly Func<Task> applySettings;
     private readonly Label statusLabel = new();
     private readonly PictureBox qrBox = new();
+    private readonly PictureBox installQrBox = new();
     private readonly Label hintLabel = new();
+    private readonly Label installHint = new();
     private readonly Label warningLabel = new();
     private readonly Button advancedButton = new();
     private string? fingerprint;
     private bool disposed;
 
     internal bool HasQrImage => qrBox.Image is not null;
+    internal bool HasInstallQrImage => installQrBox.Image is not null;
 
     internal FlowDeckForm(FlowDeckService service, FlowDeckSettings settings, Func<bool> saveSettings,
         Func<Task> applySettings)
@@ -35,55 +39,64 @@ internal sealed class FlowDeckForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(450, 532);
+        ClientSize = new Size(800, 516);
         BackColor = Color.FromArgb(244, 248, 255);
         ForeColor = WidgetFormStyle.TextColor;
         Font = new Font("Segoe UI", 9f);
 
-        var title = new Label
-        {
-            Text = "PC 화면의 QR을 태블릿으로 촬영하세요",
-            Location = new Point(20, 16),
-            Size = new Size(410, 24),
-            Font = new Font("Segoe UI", 11f, FontStyle.Bold),
-            TextAlign = ContentAlignment.MiddleCenter,
-        };
-        Controls.Add(title);
-
-        statusLabel.Location = new Point(20, 42);
-        statusLabel.Size = new Size(410, 22);
+        statusLabel.Location = new Point(20, 14);
+        statusLabel.Size = new Size(760, 22);
         statusLabel.TextAlign = ContentAlignment.MiddleCenter;
         statusLabel.ForeColor = WidgetFormStyle.Muted;
         statusLabel.Font = new Font("Segoe UI", 10f);
         Controls.Add(statusLabel);
 
-        qrBox.Location = new Point(65, 72);
-        qrBox.Size = new Size(320, 320);
+        var pcTitle = SectionLabel("PC 연결", 22);
+        Controls.Add(pcTitle);
+        qrBox.Location = new Point(67, 74);
+        qrBox.Size = new Size(280, 280);
         qrBox.BackColor = Color.White;
         qrBox.BorderStyle = BorderStyle.FixedSingle;
         qrBox.SizeMode = PictureBoxSizeMode.CenterImage;
         Controls.Add(qrBox);
-
-        hintLabel.Location = new Point(20, 402);
-        hintLabel.Size = new Size(410, 40);
+        hintLabel.Location = new Point(22, 362);
+        hintLabel.Size = new Size(370, 40);
         hintLabel.TextAlign = ContentAlignment.MiddleCenter;
         hintLabel.ForeColor = WidgetFormStyle.Muted;
-        hintLabel.Text = "Android Flow Deck 설정에서 'PC QR 코드 촬영'을 눌러\r\n이 QR을 찍으면 바로 연결됩니다.";
+        hintLabel.Text = "Android Flow Deck 설정에서 'PC QR 코드 촬영'으로\r\n이 QR을 스캔하세요.";
         Controls.Add(hintLabel);
 
-        warningLabel.Location = new Point(20, 450);
-        warningLabel.Size = new Size(410, 20);
+        var divider = new Panel { Location = new Point(399, 48), Size = new Size(1, 352), BackColor = Color.FromArgb(214, 226, 243) };
+        Controls.Add(divider);
+
+        var installTitle = SectionLabel("Android 앱 설치", 407);
+        Controls.Add(installTitle);
+        installQrBox.Location = new Point(452, 74);
+        installQrBox.Size = new Size(280, 280);
+        installQrBox.BackColor = Color.White;
+        installQrBox.BorderStyle = BorderStyle.FixedSingle;
+        installQrBox.SizeMode = PictureBoxSizeMode.CenterImage;
+        Controls.Add(installQrBox);
+        installHint.Location = new Point(407, 362);
+        installHint.Size = new Size(370, 40);
+        installHint.TextAlign = ContentAlignment.MiddleCenter;
+        installHint.ForeColor = WidgetFormStyle.Muted;
+        installHint.Text = "스캔하면 GitHub 릴리스 페이지가 열립니다.\r\nAPK를 내려받아 설치하세요.";
+        Controls.Add(installHint);
+
+        warningLabel.Location = new Point(20, 420);
+        warningLabel.Size = new Size(760, 20);
         warningLabel.TextAlign = ContentAlignment.MiddleCenter;
         warningLabel.ForeColor = Color.FromArgb(173, 109, 20);
-        warningLabel.Text = "QR에는 연결 토큰이 들어 있습니다. 화면 노출에 주의하세요.";
+        warningLabel.Text = "왼쪽 QR에는 연결 토큰이 들어 있습니다. 화면 노출에 주의하세요.";
         Controls.Add(warningLabel);
 
         advancedButton.Text = "고급 설정…";
-        advancedButton.Location = new Point(20, 482);
+        advancedButton.Location = new Point(24, 466);
         advancedButton.Size = new Size(104, 32);
         advancedButton.Click += (_, _) => OpenAdvanced();
         Controls.Add(advancedButton);
-        var closeButton = new Button { Text = "닫기", Location = new Point(346, 482), Size = new Size(84, 32) };
+        var closeButton = new Button { Text = "닫기", Location = new Point(692, 466), Size = new Size(84, 32) };
         closeButton.Click += (_, _) => Close();
         Controls.Add(closeButton);
 
@@ -94,10 +107,38 @@ internal sealed class FlowDeckForm : Form
             disposed = true;
             qrBox.Image?.Dispose();
             qrBox.Image = null;
+            installQrBox.Image?.Dispose();
+            installQrBox.Image = null;
         };
         ResumeLayout(true);
 
+        LoadInstallQr();
         Shown += async (_, _) => await RefreshQrAsync();
+    }
+
+    private static Label SectionLabel(string text, int x) => new()
+    {
+        Text = text,
+        Location = new Point(x, 44),
+        Size = new Size(370, 24),
+        TextAlign = ContentAlignment.MiddleCenter,
+        Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+        ForeColor = WidgetFormStyle.TextColor,
+    };
+
+    private void LoadInstallQr()
+    {
+        try
+        {
+            var png = FlowDeckQr.CreatePng(FlowDeckQr.AndroidInstallUrl, 6);
+            using var stream = new MemoryStream(png);
+            using var decoded = Image.FromStream(stream);
+            installQrBox.Image = new Bitmap(decoded);
+        }
+        catch (Exception)
+        {
+            installHint.Text = "설치 QR을 만들지 못했습니다.\r\n" + FlowDeckQr.AndroidInstallUrl;
+        }
     }
 
     private void OnServiceStatusChanged()
@@ -159,7 +200,7 @@ internal sealed class FlowDeckForm : Form
             using var stream = new MemoryStream(png);
             using var decoded = Image.FromStream(stream);
             qrBox.Image = new Bitmap(decoded);
-            hintLabel.Text = "Android Flow Deck 설정에서 'PC QR 코드 촬영'을 눌러\r\n이 QR을 찍으면 바로 연결됩니다.";
+            hintLabel.Text = "Android Flow Deck 설정에서 'PC QR 코드 촬영'으로\r\n이 QR을 스캔하세요.";
         }
         catch (Exception)
         {
