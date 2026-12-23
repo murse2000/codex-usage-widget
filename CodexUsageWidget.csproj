@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -10,22 +10,15 @@
     <RootNamespace>CodexUsageWidget</RootNamespace>
     <ApplicationIcon>assets\Widget.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.4.56</Version>
+    <Version>1.4.57</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="QRCoder" Version="1.10.0" />
-    <PackageReference Include="SkiaSharp" Version="4.159.0" />
-    <PackageReference Include="Svg" Version="3.4.8" />
-  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="LayoutVerification" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <Compile Remove="tests\**\*.cs" />
     <EmbeddedResource Include="assets\Widget.ico" LogicalName="CodexUsageWidget.Widget.ico" />
     <EmbeddedResource Include="assets\openai.png" LogicalName="CodexUsageWidget.openai.png" />
-    <EmbeddedResource Include="assets\MaterialIconsRound-Regular.otf" LogicalName="CodexUsageWidget.MaterialIconsRound-Regular.otf" />
     <EmbeddedResource Include="InstallUpdate.ps1" LogicalName="CodexUsageWidget.InstallUpdate.ps1" />
   </ItemGroup>
 </Project>
