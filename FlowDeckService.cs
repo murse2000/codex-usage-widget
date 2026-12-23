@@ -106,7 +106,7 @@ internal sealed class FlowDeckService : IDisposable
     {
         var settings = settingsProvider();
         settings.Normalize();
-        if (!DeckNetwork.TryResolveBindAddress(settings, out var bindAddress, out var interfaceLabel, out var networkError))
+        if (!DeckNetwork.TryResolveBindAddress(settings, out var bindAddress, out _, out var networkError))
         {
             SetStatus("시작 실패", networkError);
             return;
@@ -168,7 +168,6 @@ internal sealed class FlowDeckService : IDisposable
         newServer.UpdateUsage(latestUsage);
 
         var detail = loadedToken is null ? "토큰 없음 · 연결 설정에서 새 토큰을 발급하세요" : "";
-        var baseText = interfaceLabel + ":" + port;
         if (settings.Mode == FlowDeckMode.UsbDebugging && applyAdbReverse)
         {
             var adb = AdbHelper.FindAdb();
@@ -206,7 +205,7 @@ internal sealed class FlowDeckService : IDisposable
                 }
             }
         }
-        SetStatus("실행 중 · " + interfaceLabel + ":" + port, detail);
+        SetStatus("실행 중", detail);
     }
 
     private static string AppendDetail(string current, string extra)

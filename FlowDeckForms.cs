@@ -139,10 +139,10 @@ internal sealed class ProgramIdsForm : Form
 /// </summary>
 internal sealed class DeckLayoutCanvas : Control
 {
-    internal const int CellWidth = 74;
-    internal const int CellHeight = 74;
-    internal const int Gap = 8;
-    internal const int CanvasPadding = 14;
+    internal const int CellWidth = 86;
+    internal const int CellHeight = 86;
+    internal const int Gap = 10;
+    internal const int CanvasPadding = 20;
     internal const int CanvasWidth = 6 * CellWidth + 5 * Gap + CanvasPadding * 2;
 
     private static readonly Color Ink = WidgetFormStyle.TextColor;
@@ -169,12 +169,13 @@ internal sealed class DeckLayoutCanvas : Control
         TabStop = true;
         Width = CanvasWidth;
         Height = CanvasPadding * 2 + 3 * (CellHeight + Gap) - Gap;
-        BackColor = Color.FromArgb(238, 245, 255);
+        BackColor = Color.FromArgb(247, 250, 255);
         Font = new Font("Segoe UI", 9f);
     }
 
     internal IReadOnlyList<DeckTile> Tiles => tiles;
     internal int SelectedIndex => selectedIndex;
+    internal Rectangle FirstTileRect => rects.Count > 0 ? rects[0] : Rectangle.Empty;
 
     internal event Action? SelectionChanged;
     internal event Action? TilesChanged;
@@ -206,6 +207,16 @@ internal sealed class DeckLayoutCanvas : Control
         if (selectedIndex < 0 || selectedIndex >= tiles.Count) return;
         tiles[selectedIndex] = tile;
         CommitChange();
+    }
+
+    /// <summary>인라인 편집 중 선택 변경 없이 현재 타일만 조용히 갱신한다.</summary>
+    internal void UpdateSelectedSilently(DeckTile tile, bool reflow)
+    {
+        if (selectedIndex < 0 || selectedIndex >= tiles.Count) return;
+        tiles[selectedIndex] = tile;
+        if (reflow) Reflow();
+        else Invalidate();
+        TilesChanged?.Invoke();
     }
 
     internal void DeleteSelected()
@@ -243,11 +254,13 @@ internal sealed class DeckLayoutCanvas : Control
 
     private void Reflow()
     {
-        rects = DeckGridLayout.Arrange(tiles, CellWidth, CellHeight, Gap);
+        var arranged = DeckGridLayout.Arrange(tiles, CellWidth, CellHeight, Gap);
         var rows = 0;
-        foreach (var rect in rects) rows = Math.Max(rows, rect.Bottom / (CellHeight + Gap) + 1);
+        foreach (var rect in arranged) rows = Math.Max(rows, rect.Bottom / (CellHeight + Gap) + 1);
         rows = Math.Max(3, rows);
         var height = CanvasPadding * 2 + rows * (CellHeight + Gap) - Gap;
+        // 배경 슬롯과 같은 원점(CanvasPadding)에서 타일을 그려 6열 그리드와 정확히 맞춘다.
+        rects = arranged.Select(rect => new Rectangle(rect.X + CanvasPadding, rect.Y + CanvasPadding, rect.Width, rect.Height)).ToArray();
         if (Height != height) Height = height;
         ContentSizeChanged?.Invoke();
         Invalidate();
@@ -264,7 +277,7 @@ internal sealed class DeckLayoutCanvas : Control
     {
         if (index < 0 || index >= rects.Count) return false;
         var rect = rects[index];
-        return point.X >= rect.Right - 16 && point.Y >= rect.Top && point.Y <= rect.Bottom;
+        return point.X >= rect.Right - 20 && point.Y >= rect.Top && point.Y <= rect.Bottom;
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -428,15 +441,15 @@ internal sealed class DeckLayoutCanvas : Control
         g.Clear(BackColor);
 
         // 빈 그리드 슬롯 안내
-        var slotBrush = new SolidBrush(Color.FromArgb(250, 252, 255));
-        using var slotPen = new Pen(Color.FromArgb(222, 232, 247), 1f) { DashStyle = DashStyle.Dot };
+        var slotBrush = new SolidBrush(Color.FromArgb(239, 245, 253));
+        using var slotPen = new Pen(Color.FromArgb(214, 228, 246), 1f) { DashStyle = DashStyle.Dot };
         var rows = Math.Max(1, (Height - CanvasPadding * 2 + Gap) / (CellHeight + Gap));
         for (var row = 0; row < rows; row++)
         {
             for (var column = 0; column < 6; column++)
             {
                 var slot = new Rectangle(CanvasPadding + column * (CellWidth + Gap), CanvasPadding + row * (CellHeight + Gap), CellWidth, CellHeight);
-                using var path = Rounded(slot, 14);
+                using var path = Rounded(slot, 16);
                 g.FillPath(slotBrush, path);
                 g.DrawPath(slotPen, path);
             }
@@ -472,9 +485,10 @@ internal sealed class DeckLayoutCanvas : Control
                 if (target < previewRects.Count)
                 {
                     var targetRect = previewRects[target];
-                    using var fill = new SolidBrush(Color.FromArgb(60, Accent));
+                    targetRect.Offset(CanvasPadding, CanvasPadding);
+                    using var fill = new SolidBrush(Color.FromArgb(45, Accent));
                     using var pen = new Pen(Accent, 2f) { DashStyle = DashStyle.Dash };
-                    using var path = Rounded(targetRect, 14);
+                    using var path = Rounded(targetRect, 16);
                     g.FillPath(fill, path);
                     g.DrawPath(pen, path);
                 }
@@ -501,18 +515,18 @@ internal sealed class DeckLayoutCanvas : Control
         var tile = tiles[index];
         var selected = index == selectedIndex;
         var hovered = index == hoverIndex;
-        using var path = Rounded(rect, 14);
-        using var fill = new SolidBrush(selected ? Color.FromArgb(232, 242, 255) : Color.White);
-        using var border = new Pen(selected ? Accent : hovered ? Color.FromArgb(150, 184, 235) : Color.FromArgb(211, 224, 242), selected ? 2.2f : 1f);
+        using var path = Rounded(rect, 16);
+        using var fill = new SolidBrush(selected ? Color.FromArgb(235, 244, 255) : Color.White);
+        using var border = new Pen(selected ? Accent : hovered ? Color.FromArgb(150, 184, 235) : Color.FromArgb(213, 226, 244), selected ? 2.4f : 1f);
         g.FillPath(fill, path);
         g.DrawPath(border, path);
 
-        var iconArea = new RectangleF(rect.Left, rect.Top + 5, rect.Width, 30);
+        var iconArea = new RectangleF(rect.Left, rect.Top + 7, rect.Width, 36);
         if (!string.IsNullOrEmpty(tile.Image) && TryGetImage(tile.Image) is { } custom)
         {
-            var target = Math.Min(30f, Math.Min(iconArea.Width - 6f, iconArea.Height));
+            var target = Math.Min(36f, Math.Min(iconArea.Width - 8f, iconArea.Height));
             var x = rect.Left + (rect.Width - target) / 2f;
-            var y = rect.Top + 5f + (30f - target) / 2f;
+            var y = rect.Top + 7f + (36f - target) / 2f;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.DrawImage(custom, new RectangleF(x, y, target, target));
@@ -524,7 +538,7 @@ internal sealed class DeckLayoutCanvas : Control
         }
 
         using var ink = new SolidBrush(Ink);
-        using var nameFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+        using var nameFont = new Font("Segoe UI", 9.5f, FontStyle.Bold);
         using var nameFormat = new StringFormat
         {
             Alignment = StringAlignment.Center,
@@ -532,15 +546,15 @@ internal sealed class DeckLayoutCanvas : Control
             Trimming = StringTrimming.EllipsisCharacter,
             FormatFlags = StringFormatFlags.NoWrap,
         };
-        g.DrawString(tile.Name, nameFont, ink, new RectangleF(rect.Left + 4, rect.Top + 31, rect.Width - 8, 19), nameFormat);
+        g.DrawString(tile.Name, nameFont, ink, new RectangleF(rect.Left + 6, rect.Top + 42, rect.Width - 12, 20), nameFormat);
 
-        using var captionFont = new Font("Segoe UI", 7f);
+        using var captionFont = new Font("Segoe UI", 8f);
         using var mutedBrush = new SolidBrush(Muted);
-        g.DrawString(Caption(tile), captionFont, mutedBrush, new RectangleF(rect.Left + 4, rect.Top + 50, rect.Width - 8, 16), nameFormat);
+        g.DrawString(Caption(tile), captionFont, mutedBrush, new RectangleF(rect.Left + 6, rect.Top + 62, rect.Width - 12, 17), nameFormat);
 
         if (selected)
         {
-            using var handle = Rounded(new Rectangle(rect.Right - 12, rect.Top + rect.Height / 2 - 17, 6, 34), 3);
+            using var handle = Rounded(new Rectangle(rect.Right - 15, rect.Top + rect.Height / 2 - 20, 7, 40), 3);
             using var handleBrush = new SolidBrush(Accent);
             g.FillPath(handleBrush, handle);
         }
@@ -592,8 +606,8 @@ internal sealed class DeckLayoutCanvas : Control
             case "code": DrawCode(g, cx, cy); return;
             case "term": DrawTerm(g, cx, cy); return;
         }
-        if (!MaterialIcons.DrawGlyph(g, icon, cx, cy + 0.5f, 27f, MaterialIcons.Tint(icon)))
-            MaterialIcons.DrawGlyph(g, "star", cx, cy + 0.5f, 27f, MaterialIcons.Tint("star"));
+        if (!MaterialIcons.DrawGlyph(g, icon, cx, cy + 0.5f, 32f, MaterialIcons.Tint(icon)))
+            MaterialIcons.DrawGlyph(g, "star", cx, cy + 0.5f, 32f, MaterialIcons.Tint("star"));
     }
 
     private static void DrawChrome(Graphics g, float cx, float cy, float radius)
@@ -672,272 +686,6 @@ internal sealed class DeckLayoutCanvas : Control
             _ => tile.Kind,
         },
     };
-}
-
-internal sealed class FlowDeckLayoutForm : Form
-{
-    private readonly FlowDeckService service;
-    private readonly ComboBox profileBox = new();
-    private readonly Label countLabel = new();
-    private readonly DeckLayoutCanvas canvas = new();
-    private readonly Panel scrollPanel = new();
-    private readonly Label status = new();
-    private readonly Button addButton = new();
-    private readonly Button editButton = new();
-    private readonly Button duplicateButton = new();
-    private readonly Button deleteButton = new();
-    private readonly Button upButton = new();
-    private readonly Button downButton = new();
-    private readonly Button resetButton = new();
-    private readonly Button sendButton = new();
-    private readonly Dictionary<int, List<DeckTile>> working = new();
-    private readonly ContextMenuStrip menu = new();
-
-    internal FlowDeckLayoutForm(FlowDeckService service)
-    {
-        this.service = service;
-        SuspendLayout();
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "Flow Deck 버튼 편집";
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = false;
-        MinimizeBox = false;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(820, 610);
-        BackColor = Color.FromArgb(244, 248, 255);
-        ForeColor = WidgetFormStyle.TextColor;
-        Font = new Font("Segoe UI", 9f);
-
-        Controls.Add(new Label { Text = "프로필", Location = new Point(16, 16), AutoSize = true });
-        profileBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        foreach (var name in DeckProtocol.ProfileNames) profileBox.Items.Add(name);
-        profileBox.Location = new Point(70, 12);
-        profileBox.Width = 130;
-        profileBox.SelectedIndexChanged += (_, _) => ShowProfile();
-        Controls.Add(profileBox);
-        countLabel.Location = new Point(214, 17);
-        countLabel.AutoSize = true;
-        countLabel.ForeColor = WidgetFormStyle.Muted;
-        Controls.Add(countLabel);
-
-        var hint = new Label
-        {
-            Location = new Point(16, 44),
-            Size = new Size(790, 20),
-            ForeColor = WidgetFormStyle.Muted,
-            Text = "버튼을 마우스로 끌어 순서를 바꾸고, 오른쪽 가장자리를 끌어 너비를 조절하세요. 두 번 클릭하면 편집, 빈 곳을 두 번 클릭하면 추가합니다.",
-        };
-        Controls.Add(hint);
-
-        scrollPanel.Location = new Point(16, 74);
-        scrollPanel.Size = new Size(530, 464);
-        scrollPanel.AutoScroll = true;
-        scrollPanel.BackColor = canvas.BackColor;
-        scrollPanel.Controls.Add(canvas);
-        canvas.Location = new Point(0, 0);
-        canvas.ContentSizeChanged += () => scrollPanel.AutoScrollMinSize = new Size(0, canvas.Height);
-        canvas.SelectionChanged += UpdateButtons;
-        canvas.TilesChanged += () => SetStatus("편집 중입니다. '태블릿으로 전송'을 눌러야 태블릿에 제안됩니다.", false);
-        canvas.EditRequested += _ => EditTile();
-        canvas.AddRequested += AddTile;
-        canvas.DeleteRequested += RemoveTile;
-        Controls.Add(scrollPanel);
-
-        const int sideX = 560;
-        const int sideWidth = 244;
-        SetupButton(addButton, "＋ 버튼 추가", sideX, 74, sideWidth, 34, AddTile);
-        SetupButton(editButton, "편집…", sideX, 116, sideWidth, 32, EditTile);
-        SetupButton(duplicateButton, "복제", sideX, 156, sideWidth, 32, DuplicateTile);
-        SetupButton(deleteButton, "삭제", sideX, 196, sideWidth, 32, RemoveTile);
-        SetupButton(upButton, "앞으로 이동", sideX, 236, sideWidth, 32, () => MoveTile(-1));
-        SetupButton(downButton, "뒤로 이동", sideX, 276, sideWidth, 32, () => MoveTile(1));
-        SetupButton(resetButton, "초기화", sideX, 316, sideWidth, 32, ResetProfile);
-        sendButton.Text = "태블릿으로 전송";
-        sendButton.Location = new Point(sideX, 370);
-        sendButton.Size = new Size(sideWidth, 40);
-        sendButton.BackColor = WidgetFormStyle.BrandColor;
-        sendButton.ForeColor = Color.White;
-        sendButton.FlatStyle = FlatStyle.Flat;
-        sendButton.FlatAppearance.BorderSize = 0;
-        sendButton.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-        sendButton.Click += (_, _) => SendOffer();
-        Controls.Add(sendButton);
-
-        var help = new Label
-        {
-            Location = new Point(sideX, 424),
-            Size = new Size(sideWidth, 96),
-            ForeColor = WidgetFormStyle.Muted,
-            Text = "팁\r\n· 타일을 끌어다 놓으면 그 자리로 이동합니다.\r\n· 타일 오른쪽 파란 손잡이를 끌면 너비가 1~6칸으로 바뀝니다.\r\n· 두 번 클릭: 편집, 빈 곳 두 번 클릭: 추가\r\n· Delete: 삭제, Ctrl+D: 복제",
-        };
-        Controls.Add(help);
-
-        status.Location = new Point(16, 548);
-        status.Size = new Size(690, 44);
-        status.ForeColor = WidgetFormStyle.Muted;
-        Controls.Add(status);
-        var close = new Button { Text = "닫기", Location = new Point(724, 566), Size = new Size(80, 30) };
-        close.Click += (_, _) => Close();
-        Controls.Add(close);
-
-        var editItem = new ToolStripMenuItem("편집…", null, (_, _) => EditTile());
-        var duplicateItem = new ToolStripMenuItem("복제", null, (_, _) => DuplicateTile());
-        var deleteItem = new ToolStripMenuItem("삭제", null, (_, _) => RemoveTile());
-        var upItem = new ToolStripMenuItem("앞으로 이동", null, (_, _) => MoveTile(-1));
-        var downItem = new ToolStripMenuItem("뒤로 이동", null, (_, _) => MoveTile(1));
-        menu.Items.Add(editItem);
-        menu.Items.Add(duplicateItem);
-        menu.Items.Add(deleteItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(upItem);
-        menu.Items.Add(downItem);
-        menu.Opening += (_, _) =>
-        {
-            var has = canvas.SelectedIndex >= 0;
-            var tiles = Current;
-            editItem.Enabled = duplicateItem.Enabled = deleteItem.Enabled = has;
-            upItem.Enabled = has && canvas.SelectedIndex > 0;
-            downItem.Enabled = has && canvas.SelectedIndex < tiles.Count - 1;
-        };
-        canvas.ContextMenuStrip = menu;
-
-        profileBox.SelectedIndex = 0;
-        ResumeLayout(true);
-    }
-
-    private List<DeckTile> Current => working[profileBox.SelectedIndex];
-
-    internal bool AllActionButtonsAttached
-        => new Control[] { addButton, editButton, duplicateButton, deleteButton, upButton, downButton, resetButton, sendButton }
-            .All(Controls.Contains);
-
-    private void SetupButton(Button button, string text, int x, int y, int width, int height, Action action)
-    {
-        button.Text = text;
-        button.Location = new Point(x, y);
-        button.Size = new Size(width, height);
-        button.Click += (_, _) => action();
-        Controls.Add(button);
-    }
-
-    protected override void OnFormClosed(FormClosedEventArgs e)
-    {
-        menu.Dispose();
-        base.OnFormClosed(e);
-    }
-
-    private void ShowProfile()
-    {
-        if (profileBox.SelectedIndex < 0) return;
-        var profile = profileBox.SelectedIndex;
-        if (!working.TryGetValue(profile, out var tiles))
-        {
-            tiles = (service.Layouts.Load(profile) ?? LayoutStore.Defaults(profile)).ToList();
-            working[profile] = tiles;
-        }
-        scrollPanel.AutoScrollPosition = new Point(0, 0);
-        canvas.SetTiles(tiles, tiles.Count > 0 ? 0 : -1);
-        scrollPanel.AutoScrollMinSize = new Size(0, canvas.Height);
-        SetStatus("저장된 배치를 불러왔습니다. 드래그해서 편집한 뒤 '태블릿으로 전송'을 누르세요.", false);
-    }
-
-    private void UpdateButtons()
-    {
-        if (profileBox.SelectedIndex < 0) return;
-        var tiles = Current;
-        var index = canvas.SelectedIndex;
-        var has = index >= 0 && index < tiles.Count;
-        editButton.Enabled = duplicateButton.Enabled = deleteButton.Enabled = has;
-        upButton.Enabled = has && index > 0;
-        downButton.Enabled = has && index < tiles.Count - 1;
-        countLabel.Text = $"{tiles.Count}개 / {DeckProtocol.MaxTiles}개";
-    }
-
-    private void AddTile()
-    {
-        var tiles = Current;
-        if (tiles.Count >= DeckProtocol.MaxTiles)
-        {
-            SetStatus("버튼은 최대 60개까지 넣을 수 있습니다.", true);
-            return;
-        }
-        using var editor = new TileEditorForm(null, service.Programs) { TopMost = TopMost };
-        editor.StartPosition = FormStartPosition.CenterParent;
-        if (editor.ShowDialog(this) != DialogResult.OK || editor.Result is null) return;
-        canvas.AddTile(editor.Result);
-        canvas.Focus();
-    }
-
-    private void EditTile()
-    {
-        var tiles = Current;
-        var index = canvas.SelectedIndex;
-        if (index < 0 || index >= tiles.Count) return;
-        using var editor = new TileEditorForm(tiles[index], service.Programs) { TopMost = TopMost };
-        editor.StartPosition = FormStartPosition.CenterParent;
-        if (editor.ShowDialog(this) != DialogResult.OK || editor.Result is null) return;
-        canvas.ReplaceSelected(editor.Result);
-        canvas.Focus();
-    }
-
-    private void DuplicateTile()
-    {
-        if (Current.Count >= DeckProtocol.MaxTiles)
-        {
-            SetStatus("버튼은 최대 60개까지 넣을 수 있습니다.", true);
-            return;
-        }
-        canvas.DuplicateSelected();
-        canvas.Focus();
-    }
-
-    private void RemoveTile()
-    {
-        if (canvas.SelectedIndex < 0) return;
-        canvas.DeleteSelected();
-        canvas.Focus();
-    }
-
-    private void MoveTile(int delta)
-    {
-        canvas.MoveSelected(delta);
-        canvas.Focus();
-    }
-
-    private void ResetProfile()
-    {
-        if (MessageBox.Show(this, "이 프로필의 편집 내용을 버리고 저장된 배치(없으면 기본 배치)를 불러올까요?", "Flow Deck 버튼 편집",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-        working.Remove(profileBox.SelectedIndex);
-        ShowProfile();
-    }
-
-    private void SendOffer()
-    {
-        var profile = profileBox.SelectedIndex;
-        var tiles = Current.ToArray();
-        if (!DeckProtocol.TryValidateOffer(profile, tiles, out var error))
-        {
-            SetStatus(error, true);
-            return;
-        }
-        if (!service.SendOffer(profile, tiles, out error))
-        {
-            SetStatus(error, true);
-            return;
-        }
-        SetStatus($"'{DeckProtocol.ProfileNames[profile]}' 프로필 {tiles.Length}개 버튼을 전송했습니다. 태블릿에서 승인하면 적용되고, 취소하면 기존 배치가 돌아옵니다.", false);
-    }
-
-    private void SetStatus(string text, bool error)
-    {
-        status.ForeColor = error ? Color.FromArgb(196, 55, 68) : WidgetFormStyle.Accent;
-        if (!error && text.StartsWith("편집 중", StringComparison.Ordinal)) status.ForeColor = WidgetFormStyle.Muted;
-        if (!error && text.StartsWith("저장된 배치", StringComparison.Ordinal)) status.ForeColor = WidgetFormStyle.Muted;
-        status.Text = text;
-    }
 }
 
 internal sealed class TileEditorForm : Form

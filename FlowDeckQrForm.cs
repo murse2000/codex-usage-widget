@@ -11,7 +11,6 @@ internal sealed class FlowDeckForm : Form
     private readonly Func<Task> applySettings;
     private readonly Label statusLabel = new();
     private readonly PictureBox qrBox = new();
-    private readonly Label addressLabel = new();
     private readonly Label hintLabel = new();
     private readonly Label warningLabel = new();
     private readonly Button advancedButton = new();
@@ -36,7 +35,7 @@ internal sealed class FlowDeckForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(450, 560);
+        ClientSize = new Size(450, 532);
         BackColor = Color.FromArgb(244, 248, 255);
         ForeColor = WidgetFormStyle.TextColor;
         Font = new Font("Segoe UI", 9f);
@@ -51,10 +50,11 @@ internal sealed class FlowDeckForm : Form
         };
         Controls.Add(title);
 
-        statusLabel.Location = new Point(20, 44);
-        statusLabel.Size = new Size(410, 20);
+        statusLabel.Location = new Point(20, 42);
+        statusLabel.Size = new Size(410, 22);
         statusLabel.TextAlign = ContentAlignment.MiddleCenter;
         statusLabel.ForeColor = WidgetFormStyle.Muted;
+        statusLabel.Font = new Font("Segoe UI", 10f);
         Controls.Add(statusLabel);
 
         qrBox.Location = new Point(65, 72);
@@ -64,21 +64,14 @@ internal sealed class FlowDeckForm : Form
         qrBox.SizeMode = PictureBoxSizeMode.CenterImage;
         Controls.Add(qrBox);
 
-        addressLabel.Location = new Point(20, 400);
-        addressLabel.Size = new Size(410, 22);
-        addressLabel.TextAlign = ContentAlignment.MiddleCenter;
-        addressLabel.Font = new Font("Consolas", 10f, FontStyle.Bold);
-        addressLabel.ForeColor = WidgetFormStyle.BrandColor;
-        Controls.Add(addressLabel);
-
-        hintLabel.Location = new Point(20, 426);
+        hintLabel.Location = new Point(20, 402);
         hintLabel.Size = new Size(410, 40);
         hintLabel.TextAlign = ContentAlignment.MiddleCenter;
         hintLabel.ForeColor = WidgetFormStyle.Muted;
         hintLabel.Text = "Android Flow Deck 설정에서 'PC QR 코드 촬영'을 눌러\r\n이 QR을 찍으면 바로 연결됩니다.";
         Controls.Add(hintLabel);
 
-        warningLabel.Location = new Point(20, 472);
+        warningLabel.Location = new Point(20, 450);
         warningLabel.Size = new Size(410, 20);
         warningLabel.TextAlign = ContentAlignment.MiddleCenter;
         warningLabel.ForeColor = Color.FromArgb(173, 109, 20);
@@ -86,11 +79,11 @@ internal sealed class FlowDeckForm : Form
         Controls.Add(warningLabel);
 
         advancedButton.Text = "고급 설정…";
-        advancedButton.Location = new Point(20, 510);
+        advancedButton.Location = new Point(20, 482);
         advancedButton.Size = new Size(104, 32);
         advancedButton.Click += (_, _) => OpenAdvanced();
         Controls.Add(advancedButton);
-        var closeButton = new Button { Text = "닫기", Location = new Point(346, 510), Size = new Size(84, 32) };
+        var closeButton = new Button { Text = "닫기", Location = new Point(346, 482), Size = new Size(84, 32) };
         closeButton.Click += (_, _) => Close();
         Controls.Add(closeButton);
 
@@ -141,7 +134,6 @@ internal sealed class FlowDeckForm : Form
         var previous = qrBox.Image;
         qrBox.Image = null;
         previous?.Dispose();
-        addressLabel.Text = "";
         var token = service.Store.LoadToken();
         if (token is null)
         {
@@ -167,7 +159,6 @@ internal sealed class FlowDeckForm : Form
             using var stream = new MemoryStream(png);
             using var decoded = Image.FromStream(stream);
             qrBox.Image = new Bitmap(decoded);
-            addressLabel.Text = "PC 주소  " + host;
             hintLabel.Text = "Android Flow Deck 설정에서 'PC QR 코드 촬영'을 눌러\r\n이 QR을 찍으면 바로 연결됩니다.";
         }
         catch (Exception)

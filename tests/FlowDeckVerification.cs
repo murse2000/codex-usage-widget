@@ -1320,7 +1320,8 @@ internal static class FlowDeckVerification
             {
                 service.RestartAsync().GetAwaiter().GetResult();
                 Check(service.Running, "서비스 시작");
-                Check(service.StatusText.Contains("127.0.0.1:" + settings.Port), "서비스 상태에 루프백 주소 표시");
+                Check(service.StatusText.Contains("실행 중") && !service.StatusText.Contains("127.0.0.1"),
+                    "서비스 상태는 주소 없이 간단히 표시");
                 var token = store.LoadToken();
                 Check(token is not null, "시작 시 토큰 자동 준비");
                 using var identity = store.LoadOrCreateIdentity();
@@ -1461,17 +1462,20 @@ internal static class FlowDeckVerification
         Action<MouseEventArgs> move = args => CallMouse(canvas, "OnMouseMove", args);
         Action<MouseEventArgs> up = args => CallMouse(canvas, "OnMouseUp", args);
 
-        // 첫 타일을 마지막 뒤로 드래그
-        down(new MouseEventArgs(MouseButtons.Left, 1, 37, 37, 0));
-        move(new MouseEventArgs(MouseButtons.Left, 0, 300, 37, 0));
-        up(new MouseEventArgs(MouseButtons.Left, 1, 300, 37, 0));
+        Check(canvas.FirstTileRect.X == DeckLayoutCanvas.CanvasPadding
+            && canvas.FirstTileRect.Y == DeckLayoutCanvas.CanvasPadding, "캔버스 타일이 6열 그리드 원점과 정렬");
+
+        // 첫 타일(20,20)을 마지막 뒤로 드래그
+        down(new MouseEventArgs(MouseButtons.Left, 1, 63, 63, 0));
+        move(new MouseEventArgs(MouseButtons.Left, 0, 330, 63, 0));
+        up(new MouseEventArgs(MouseButtons.Left, 1, 330, 63, 0));
         Check(tiles.Select(t => t.Name).SequenceEqual(new[] { "나", "다", "가" }), "캔버스 드래그로 순서 변경");
         Check(canvas.SelectedIndex == 2, "이동한 타일 선택 유지");
 
-        // 첫 타일 오른쪽 가장자리를 끌어 3칸으로 확장
-        down(new MouseEventArgs(MouseButtons.Left, 1, 72, 37, 0));
-        move(new MouseEventArgs(MouseButtons.Left, 0, 246, 37, 0));
-        up(new MouseEventArgs(MouseButtons.Left, 1, 246, 37, 0));
+        // 첫 타일 오른쪽 가장자리를 끌어 3칸으로 확장 (20 + 3*(86+10) = 308)
+        down(new MouseEventArgs(MouseButtons.Left, 1, 100, 63, 0));
+        move(new MouseEventArgs(MouseButtons.Left, 0, 308, 63, 0));
+        up(new MouseEventArgs(MouseButtons.Left, 1, 308, 63, 0));
         Check(tiles[0].Span == 3, "캔버스 가장자리 드래그로 너비 확장");
         Check(tiles.Select(t => t.Name).SequenceEqual(new[] { "나", "다", "가" }), "너비 조절 중 순서 유지");
 
@@ -1479,9 +1483,9 @@ internal static class FlowDeckVerification
         var media = new DeckTile("재생", "media", "media", "", 3);
         var mediaList = new List<DeckTile> { media };
         canvas.SetTiles(mediaList, 0);
-        down(new MouseEventArgs(MouseButtons.Left, 1, 232, 37, 0));
-        move(new MouseEventArgs(MouseButtons.Left, 0, 10, 37, 0));
-        up(new MouseEventArgs(MouseButtons.Left, 1, 10, 37, 0));
+        down(new MouseEventArgs(MouseButtons.Left, 1, 294, 63, 0));
+        move(new MouseEventArgs(MouseButtons.Left, 0, 20, 63, 0));
+        up(new MouseEventArgs(MouseButtons.Left, 1, 20, 63, 0));
         Check(mediaList[0].Span == 2, "미디어 위젯 최소 2칸 유지");
 
         // 복제·삭제
@@ -1689,7 +1693,14 @@ internal static class FlowDeckVerification
                 Check(advancedForm.Text == "Flow Deck 고급 설정", "고급 설정 폼 생성");
                 Check(programsForm.Text == "Flow Deck 프로그램 관리", "프로그램 관리 폼 생성");
                 Check(layoutForm.Text == "Flow Deck 버튼 편집", "버튼 편집 GUI 폼 생성");
-                Check(layoutForm.AllActionButtonsAttached, "버튼 편집 사이드바 버튼 연결");
+                Check(layoutForm.AllActionButtonsAttached, "버튼 편집 작업대 컨트롤 연결");
+                layoutForm.StartPosition = FormStartPosition.Manual;
+                layoutForm.Location = new Point(20, 20);
+                layoutForm.Show();
+                Application.DoEvents();
+                Check(layoutForm.IsWorkbenchVisible, "버튼 편집 작업대 표시");
+                Check(layoutForm.Controls.Count >= 3 && layoutForm.MinimumSize.Width >= 900, "버튼 편집 반응형 크기");
+                layoutForm.Close();
                 Check(editor.Text == "버튼 추가", "버튼 편집 대화상자 생성");
                 using var launchEditor = new TileEditorForm(new DeckTile("탐색기", "folder", "launch", "folder", 1), service.Programs);
                 Check(launchEditor.ProgramIds.Contains("folder") && launchEditor.ProgramIds.Contains("chrome"),
