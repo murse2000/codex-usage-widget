@@ -69,7 +69,6 @@ internal sealed class TaskbarBadge : IDisposable
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 10000 };
     private readonly System.Windows.Forms.Timer rainbowTimer = new() { Interval = 90 };
     private readonly System.Windows.Forms.Timer rotationTimer = new() { Interval = 6000 };
-    private readonly System.Windows.Forms.Timer animationTimer = new() { Interval = 16 };
     private readonly ToolTip toolTip = new()
     {
         InitialDelay = 350,
@@ -80,8 +79,6 @@ internal sealed class TaskbarBadge : IDisposable
         UseAnimation = true
     };
     private int currentRow;
-    private string? pendingService;
-    private bool transitionSwapped;
     private static readonly BlockingCollection<Action> StaWork = new();
     private static readonly CacheRequest LayoutCache = CreateLayoutCache();
     private bool? lightTheme;
@@ -110,7 +107,6 @@ internal sealed class TaskbarBadge : IDisposable
         this.openWidget = openWidget;
         timer.Tick += (_, _) => _ = RefreshAsync();
         rotationTimer.Tick += (_, _) => Advance();
-        animationTimer.Tick += (_, _) => StepAnimation();
         rainbowTimer.Tick += (_, _) =>
         {
             if (button is { IsDisposed: false, Visible: true }) button.Invalidate();
@@ -177,113 +173,11 @@ internal sealed class TaskbarBadge : IDisposable
         if (timer.Enabled) _ = RefreshAsync();
     }
 
-    private void StepAnimation()
-    {
-        if (button is not { IsDisposed: false } current)
-        {
-            animationTimer.Stop();
-            pendingService = null;
-            return;
-        }
-        try
-        {
-            StepAnimationCore(current);
-        }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException or ArgumentException)
-        {
-            // 핸들이 사라진 배지는 다음 갱신에서 다시 만든다.
-            animationTimer.Stop();
-            pendingService = null;
-            transitionSwapped = false;
-        }
-    }
-
-    private void StepAnimationCore(BadgeButton current)
-    {
-        var elapsed = (Stopwatch.GetTimestamp() - current.TransitionStartedTicks) / (double)Stopwatch.Frequency;
-        var raw = Math.Clamp(elapsed / (current.TransitionDurationMs / 1000d), 0, 1);
-        // 투명도는 시간 기준으로 삼각형 곡선을 그리고, 너비는 보이지 않는 순간에만 바꾼다.
-        // 글자는 항상 화면에 직접 그리므로(비트맵 아님) 굵기가 바뀌지 않는다.
-        var eased = 1 - Math.Pow(1 - raw, 4);
-        current.SlideProgress = (float)eased;
-
-        var fade = raw < 0.5 ? 1 - raw / 0.5 : (raw - 0.5) / 0.5;
-        var alpha = 0.06f + 0.94f * Math.Clamp(fade, 0f, 1f);
-        current.SetWindowAlpha((byte)Math.Round(alpha * 255));
-
-        if (!transitionSwapped && raw >= 0.5)
-        {
-            // 교체 순간에는 창을 거의 보이지 않게 한 뒤 내용과 너비를 함께 바꾼다.
-            // 너비가 보이는 동안 바뀌지 않으므로 글자가 늘어나거나 찌그러지지 않는다.
-            current.SetWindowAlpha(15);
-            currentRow = FindRow(pendingService);
-            transitionSwapped = true;
-            ApplyText();
-            using (new DpiContext(current.Taskbar))
-            {
-                current.Width = current.TransitionNewWidth;
-                current.UpdateRoundedRegion();
-            }
-        }
-
-        current.TransitionOffsetY = raw < 0.5
-            ? (int)Math.Round(3f * (raw / 0.5))
-            : (int)Math.Round(-3f * (1 - (raw - 0.5) / 0.5));
-        // ease-out 값으로 끝내면 투명도가 66%인데도 갑자기 100%가 되어 글자가 진해 보인다.
-        if (raw >= 1)
-        {
-            if (!transitionSwapped)
-            {
-                currentRow = FindRow(pendingService);
-                transitionSwapped = true;
-                ApplyText();
-            }
-            pendingService = null;
-            transitionSwapped = false;
-            current.FinishTransition();
-            animationTimer.Stop();
-        }
-        current.Invalidate();
-    }
-
-    /// <summary>진행 중인 전환을 즉시 끝내고 대기 중인 서비스로 교체한다.</summary>
-    private void FinishPendingTransitionInstantly()
-    {
-        if (pendingService is null) return;
-        currentRow = FindRow(pendingService);
-        pendingService = null;
-        transitionSwapped = false;
-        animationTimer.Stop();
-        if (button is { IsDisposed: false } current)
-        {
-            if (current.IsHandleCreated && Native.IsWindow(current.Taskbar))
-            {
-                using var context = new DpiContext(current.Taskbar);
-                current.Width = current.TransitionNewWidth;
-                current.UpdateRoundedRegion();
-            }
-            current.TransitionOffsetY = 0;
-            current.SlideProgress = 1f;
-            current.SetWindowAlpha(255);
-        }
-        ApplyText();
-    }
-
     internal void Update(IReadOnlyList<Row> value, bool? stale = null)
     {
         stateVersion++;
         if (refreshing) pendingRefresh = true;
-        // 전환 중에 데이터가 바뀌면 대기 중인 서비스로 먼저 교체한 뒤 이어간다.
-        var desiredService = pendingService ?? Current?.Service;
-        pendingService = null;
-        transitionSwapped = false;
-        animationTimer.Stop();
-        if (button is { IsDisposed: false } current)
-        {
-            current.TransitionOffsetY = 0;
-            current.SlideProgress = 1f;
-            current.SetWindowAlpha(255);
-        }
+        var desiredService = Current?.Service;
         rows = value;
         empty = value.Count == 0;
         currentRow = FindRow(desiredService);
@@ -310,44 +204,35 @@ internal sealed class TaskbarBadge : IDisposable
     /// <summary>다음 서비스로 넘어간다. 한 서비스가 두 줄로 나뉜 경우에는 머리 행만 센다.</summary>
     private void Advance()
     {
-        if (disposed || refreshing || ServiceCount <= 1) return;
-        FinishPendingTransitionInstantly();
+        if (disposed || refreshing || ServiceCount <= 1 || mode == BadgeMode.Micro) return;
         for (var step = 1; step <= rows.Count; step++)
         {
             var next = (currentRow + step) % rows.Count;
             if (string.IsNullOrEmpty(rows[next].Service)) continue;
-            if (button is { IsDisposed: false } current && current.SlotWidth > 0
+            currentRow = next;
+            // Explorer 소유 작업표시줄의 자식 창은 프레임마다 변경하지 않는다.
+            // Micro는 모든 서비스를 동시에 그리므로 너비와 표시 내용이 고정된다.
+            if (button is { IsDisposed: false, Visible: true, SlotWidth: > 0 } current
                 && current.IsHandleCreated && Native.IsWindow(current.Taskbar))
             {
                 try
                 {
                     using var context = new DpiContext(current.Taskbar);
                     using var graphics = current.CreateGraphics();
-                    var oldWidth = current.Width;
-                    var newWidth = WidthForRow(graphics, current.Font, current.ValueFont, current.Dpi, rows[next], current.SlotWidth);
-                    // 내용은 아직 바꾸지 않는다. 투명도가 가장 낮아지는 순간에 교체한다.
-                    pendingService = rows[next].Service;
-                    transitionSwapped = false;
-                    current.BeginTransition(oldWidth, newWidth);
-                    animationTimer.Stop();
-                    animationTimer.Start();
+                    var width = WidthForCurrent(graphics, current.Font, current.ValueFont, current.Dpi, current.SlotWidth);
+                    if (current.Width != width)
+                    {
+                        current.Width = width;
+                        current.UpdateRoundedRegion();
+                    }
                 }
                 catch (Exception error) when (error is Win32Exception or InvalidOperationException or ArgumentException)
                 {
-                    // 탐색기 재시작 등으로 핸들이 사라졌으면 그래픽 없이 즉시 교체한다.
-                    animationTimer.Stop();
-                    pendingService = null;
-                    transitionSwapped = false;
-                    currentRow = next;
-                    ApplyText();
+                    // 탐색기 재시작 중이면 다음 배치 갱신에서 다시 연결한다.
                 }
             }
-            else
-            {
-                currentRow = next;
-                ApplyText();
-            }
-            button?.Invalidate();
+            ApplyText();
+            UpdateRainbow();
             return;
         }
     }
@@ -551,25 +436,13 @@ internal sealed class TaskbarBadge : IDisposable
     /// <summary>Go 행이 보이고 딥시크 피크 시간일 때만 무지개 애니메이션을 돌린다.</summary>
     private void UpdateRainbow()
     {
-        var active = rows.Any(row => row.Service == "Go") && DeepSeekPeak.IsPeak(DateTimeOffset.Now);
+        var showsGo = mode == BadgeMode.Micro ? rows.Any(row => row.Service == "Go") : Current?.Service == "Go";
+        var active = button is { IsDisposed: false, Visible: true } && showsGo && DeepSeekPeak.IsPeak(DateTimeOffset.Now);
         if (active == rainbowTimer.Enabled) return;
         if (active) rainbowTimer.Start();
         else rainbowTimer.Stop();
         // 피크가 시작·종료될 때 즉시 다시 그려 마지막 색이 남지 않게 한다.
         if (button is { IsDisposed: false }) button.Invalidate();
-    }
-
-    /// <summary>Windows의 "애니메이션 효과 줄이기" 설정을 존중한다.</summary>
-    internal static bool AnimationsEnabled()
-    {
-        try
-        {
-            return !Native.SystemParametersInfo(0x1042, 0, out var enabled, 0) || enabled != 0;
-        }
-        catch (Exception error) when (error is EntryPointNotFoundException or DllNotFoundException)
-        {
-            return true;
-        }
     }
 
     internal sealed record Layout(IntPtr Taskbar, Rectangle Bounds, int Dpi, Rectangle[] Occupied);
@@ -651,11 +524,6 @@ internal sealed class TaskbarBadge : IDisposable
     {
         if (rows.Count == 0) return maxWidth;
         var row = rows[Math.Clamp(currentRow, 0, rows.Count - 1)];
-        return WidthForRow(graphics, font, valueFont, dpi, row, maxWidth);
-    }
-
-    private int WidthForRow(Graphics graphics, Font font, Font valueFont, int dpi, Row row, int maxWidth)
-    {
         var left = dpi * 8 / 96;
         var table = MeasureTable(graphics, font, new[] { row }, stale, left, dpi, mode, valueFont);
         return Math.Min(maxWidth, Math.Max(dpi * 64 / 96, table.Width));
@@ -811,8 +679,6 @@ internal sealed class TaskbarBadge : IDisposable
         timer.Dispose();
         rotationTimer.Stop();
         rotationTimer.Dispose();
-        animationTimer.Stop();
-        animationTimer.Dispose();
         rainbowTimer.Stop();
         rainbowTimer.Dispose();
         toolTip.Dispose();
@@ -826,19 +692,12 @@ internal sealed class TaskbarBadge : IDisposable
         internal IReadOnlyList<Row> Rows { get; set; } = Array.Empty<Row>();
         internal int CurrentIndex { get; set; }
         internal int SlotWidth { get; set; }
-        internal float SlideProgress { get; set; } = 1f;
-        internal int TransitionOffsetY { get; set; }
-        internal int TransitionOldWidth { get; set; }
-        internal int TransitionNewWidth { get; set; }
-        internal long TransitionStartedTicks { get; set; }
-        internal int TransitionDurationMs { get; set; } = 200;
         internal BadgeMode Mode { get; set; } = BadgeMode.Full;
         internal bool Stale { get; set; }
         internal Color WarningColor { get; set; } = Color.FromArgb(173, 109, 20);
         internal Color DangerColor { get; set; } = Color.FromArgb(199, 58, 69);
         internal Color BackgroundKey => backgroundKey;
         private Color backgroundKey = Color.Black;
-        private byte windowAlpha = 255;
         private readonly Font textFont;
         private readonly Font valueFont;
         internal Font ValueFont => valueFont;
@@ -874,15 +733,14 @@ internal sealed class TaskbarBadge : IDisposable
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            ApplyLayeredAttributes(windowAlpha);
+            ApplyLayeredAttributes();
         }
 
-        private void ApplyLayeredAttributes(byte alpha)
+        private void ApplyLayeredAttributes()
         {
-            windowAlpha = alpha;
             if (!IsHandleCreated) return;
             var key = (uint)(backgroundKey.ToArgb() & 0xFFFFFF);
-            if (!Native.SetLayeredWindowAttributes(Handle, key, alpha, 3))
+            if (!Native.SetLayeredWindowAttributes(Handle, key, 255, 3))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
         }
 
@@ -890,30 +748,29 @@ internal sealed class TaskbarBadge : IDisposable
         {
             if (backgroundKey.ToArgb() == color.ToArgb()) return;
             backgroundKey = color;
-            ApplyLayeredAttributes(windowAlpha);
+            ApplyLayeredAttributes();
             if (IsHandleCreated) Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(backgroundKey);
-            DrawContent(e.Graphics, TransitionOffsetY);
+            DrawContent(e.Graphics);
         }
 
-        /// <summary>현재 서비스 내용을 주어진 세로 오프셋에 그린다. 글자까지 함께 움직이도록 좌표를 직접 더한다.</summary>
-        private void DrawContent(Graphics graphics, int offsetY)
+        private void DrawContent(Graphics graphics)
         {
             var left = Dpi * 8 / 96;
             if (Rows.Count == 0)
             {
-                TextRenderer.DrawText(graphics, Text, Font, new Rectangle(left, offsetY, Width - left - Dpi * 8 / 96, Height),
+                TextRenderer.DrawText(graphics, Text, Font, new Rectangle(left, 0, Width - left - Dpi * 8 / 96, Height),
                     ForeColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                 return;
             }
             if (Mode == BadgeMode.Micro)
             {
                 var micro = MeasureMicro(graphics, Font, Rows, Dpi, Stale, ValueFont);
-                var microTop = (Height - micro.Lines.Count * micro.LineHeight) / 2 + offsetY;
+                var microTop = (Height - micro.Lines.Count * micro.LineHeight) / 2;
                 var microFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
                 for (var index = 0; index < micro.Lines.Count; index++)
                     DrawMicroLine(graphics, micro.Lines[index], micro.TagWidths[index], micro.LeftPad,
@@ -924,7 +781,7 @@ internal sealed class TaskbarBadge : IDisposable
             var currentIndex = Math.Clamp(CurrentIndex, 0, Rows.Count - 1);
             var row = Rows[currentIndex];
             var table = MeasureTable(graphics, Font, new[] { row }, Stale, left, Dpi, Mode, ValueFont);
-            var pillTop = (Height - table.PillHeight) / 2 + offsetY;
+            var pillTop = (Height - table.PillHeight) / 2;
             var pillFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
             // 서비스 이름 글자 대신 로고로 구분한다.
@@ -966,38 +823,6 @@ internal sealed class TaskbarBadge : IDisposable
                 x += table.BlockWidths[block] + table.Gap;
             }
         }
-
-        internal void BeginTransition(int oldWidth, int newWidth)
-        {
-            TransitionOldWidth = oldWidth;
-            TransitionNewWidth = newWidth;
-            TransitionStartedTicks = Stopwatch.GetTimestamp();
-            // Windows의 애니메이션 줄이기 설정에서는 짧은 페이드로 대체한다.
-            TransitionDurationMs = TaskbarBadge.AnimationsEnabled() ? 200 : 80;
-            SlideProgress = 0f;
-            TransitionOffsetY = 0;
-            using (new DpiContext(Taskbar))
-            {
-                Width = oldWidth;
-                UpdateRoundedRegion();
-            }
-            SetWindowAlpha(255);
-        }
-
-        internal void FinishTransition()
-        {
-            using (new DpiContext(Taskbar))
-            {
-                Width = TransitionNewWidth;
-                UpdateRoundedRegion();
-            }
-            SetWindowAlpha(255);
-            SlideProgress = 1f;
-            TransitionOffsetY = 0;
-        }
-
-        /// <summary>전환 중에는 창 전체 투명도를 낮춰 이전·새 화면이 동시에 보이지 않게 한다.</summary>
-        internal void SetWindowAlpha(byte alpha) => ApplyLayeredAttributes(alpha);
 
         internal void UpdateRoundedRegion()
         {
@@ -1130,6 +955,5 @@ internal sealed class TaskbarBadge : IDisposable
         [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
         [DllImport("user32.dll", SetLastError = true)] internal static extern bool SetLayeredWindowAttributes(IntPtr window, uint color, byte alpha, uint flags);
         [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr window);
-        [DllImport("user32.dll")] internal static extern bool SystemParametersInfo(int action, int parameter, out int value, int update);
     }
 }
