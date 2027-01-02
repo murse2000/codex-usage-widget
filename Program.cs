@@ -122,6 +122,15 @@ internal sealed class UsageForm : GlassForm
     private bool geminiAuthFailed;
     private bool geminiNotConfigured;
     private bool geminiRateLimited;
+    private DateTimeOffset codexRetryAfter = DateTimeOffset.MinValue;
+    private DateTimeOffset goRetryAfter = DateTimeOffset.MinValue;
+    private DateTimeOffset claudeRetryAfter = DateTimeOffset.MinValue;
+    private DateTimeOffset geminiRetryAfter = DateTimeOffset.MinValue;
+    private int codexFailures;
+    private int goFailures;
+    private int claudeFailures;
+    private int geminiFailures;
+    private bool codexRestartPending;
     private bool historySaveFailed;
     private volatile bool closing;
     private bool resourcesDisposed;
@@ -180,7 +189,7 @@ internal sealed class UsageForm : GlassForm
         brand.MouseDown += WidgetFormStyle.DragWindow;
 
         StyleButton(refreshButton, new Point(202, 2), new Size(20, 20));
-        refreshButton.Click += async (_, _) => await RefreshUsageAsync();
+        refreshButton.Click += async (_, _) => await RefreshUsageAsync(resetBackoff: true);
         header.Controls.Add(refreshButton);
 
         var settingsButton = new IconButton(IconButton.Icon.Settings);
@@ -297,7 +306,7 @@ internal sealed class UsageForm : GlassForm
         }
     }
 
-    private async Task RefreshUsageAsync()
+    private async Task RefreshUsageAsync(bool resetBackoff = false)
     {
         if (refreshing || IsDisposed || closing) return;
         refreshing = true;
@@ -306,17 +315,34 @@ internal sealed class UsageForm : GlassForm
         var refreshWatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            var codexTask = settings.ShowCodex
+            var now = DateTimeOffset.UtcNow;
+            if (resetBackoff)
+            {
+                codexRetryAfter = goRetryAfter = claudeRetryAfter = geminiRetryAfter = DateTimeOffset.MinValue;
+                codexFailures = goFailures = claudeFailures = geminiFailures = 0;
+                if (settings.ShowOpenCodeGo) goAuthFailed = false;
+            }
+            var codexDue = settings.ShowCodex && now >= codexRetryAfter;
+            var goApiKeyForTask = settings.ShowOpenCodeGo && !goAuthFailed ? goApiKey : null;
+            var goDue = goApiKeyForTask is not null && now >= goRetryAfter;
+            var claudeDue = settings.ShowClaude && now >= claudeRetryAfter;
+            var geminiDue = settings.UseAgy && settings.ShowGemini && now >= geminiRetryAfter;
+            if (codexDue && codexRestartPending)
+            {
+                StopCodex();
+                codexRestartPending = false;
+            }
+            var codexTask = codexDue
                 ? Task.Run(FetchCodex)
                 : Task.FromResult(FetchResult<UsageSnapshot>.Empty);
             var goGeneration = Interlocked.Read(ref goKeyGeneration);
-            var goTask = settings.ShowOpenCodeGo && goApiKey is { } apiKey
-                ? FetchGoAsync(apiKey)
+            var goTask = goDue
+                ? FetchGoAsync(goApiKeyForTask!)
                 : Task.FromResult(FetchResult<IReadOnlyList<GoUsageWindow>>.Empty);
-            var claudeTask = settings.ShowClaude
+            var claudeTask = claudeDue
                 ? Task.Run(FetchClaude)
                 : Task.FromResult(FetchResult<IReadOnlyList<ClaudeUsageWindow>>.Empty);
-            var geminiTask = settings.ShowGemini
+            var geminiTask = geminiDue
                 ? Task.Run(FetchGemini)
                 : Task.FromResult(FetchResult<IReadOnlyList<GeminiUsageWindow>>.Empty);
             await Task.WhenAll(codexTask, goTask, claudeTask, geminiTask);
@@ -324,16 +350,19 @@ internal sealed class UsageForm : GlassForm
 
             var alerts = new List<string>();
             var alertChanges = new List<AlertStateChange>();
-            var codexSucceeded = settings.ShowCodex && codexTask.Result.Value is not null;
-            var goSucceeded = settings.ShowOpenCodeGo && goGeneration == Interlocked.Read(ref goKeyGeneration)
+            var codexSucceeded = codexDue && codexTask.Result.Value is not null;
+            var goSucceeded = goDue && goGeneration == Interlocked.Read(ref goKeyGeneration)
                 && goTask.Result.Value is not null;
-            var claudeSucceeded = settings.ShowClaude && claudeTask.Result.Value is not null;
-            var geminiSucceeded = settings.ShowGemini && geminiTask.Result.Value is not null;
-            if (settings.ShowCodex) ApplyCodex(codexTask.Result, alerts, alertChanges);
-            if (settings.ShowOpenCodeGo && goGeneration == Interlocked.Read(ref goKeyGeneration))
+            var claudeSucceeded = claudeDue && claudeTask.Result.Value is not null;
+            var geminiSucceeded = geminiDue && geminiTask.Result.Value is not null;
+            if (settings.ShowCodex && codexDue) ApplyCodex(codexTask.Result, alerts, alertChanges);
+            if (settings.ShowOpenCodeGo && goDue && goGeneration == Interlocked.Read(ref goKeyGeneration))
                 ApplyGo(goTask.Result, alerts, alertChanges);
-            if (settings.ShowClaude) ApplyClaude(claudeTask.Result);
-            if (settings.ShowGemini) ApplyGemini(geminiTask.Result, alerts, alertChanges);
+            if (settings.ShowClaude && claudeDue) ApplyClaude(claudeTask.Result);
+            if (settings.UseAgy && settings.ShowGemini && geminiDue) ApplyGemini(geminiTask.Result, alerts, alertChanges);
+            UpdateBackoffStates(now, codexDue, codexTask.Result,
+                goDue && goGeneration == Interlocked.Read(ref goKeyGeneration), goTask.Result,
+                claudeDue, claudeTask.Result, geminiDue, geminiTask.Result);
             RecordUsageHistory(CaptureHistoryPoints(codexSucceeded, goSucceeded, claudeSucceeded, geminiSucceeded));
             var forecasts = UpdateForecast();
             var paceAlert = FindPaceAlert(forecasts);
@@ -369,18 +398,92 @@ internal sealed class UsageForm : GlassForm
         {
             refreshing = false;
             if (!IsDisposed) refreshButton.Enabled = true;
-            // UIA COM 객체와 임시 할당은 finalizer로만 정리되므로 주기적으로 회수한다.
-            CollectGarbage();
         }
     }
 
-    private static void CollectGarbage()
+    private static TimeSpan FailureBackoff(int failures, TimeSpan initial, TimeSpan maximum)
     {
-        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: false);
-        GC.WaitForPendingFinalizers();
-        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: false);
-        try { Native.EmptyWorkingSet(Native.GetCurrentProcess()); }
-        catch (Exception) { }
+        var exponent = Math.Clamp(failures - 1, 0, 6);
+        var milliseconds = initial.TotalMilliseconds * Math.Pow(2, exponent);
+        return TimeSpan.FromMilliseconds(Math.Min(maximum.TotalMilliseconds, milliseconds));
+    }
+
+    private void UpdateBackoffStates(DateTimeOffset now,
+        bool codexDue, FetchResult<UsageSnapshot> codexResult,
+        bool goDue, FetchResult<IReadOnlyList<GoUsageWindow>> goResult,
+        bool claudeDue, FetchResult<IReadOnlyList<ClaudeUsageWindow>> claudeResult,
+        bool geminiDue, FetchResult<IReadOnlyList<GeminiUsageWindow>> geminiResult)
+    {
+        if (codexDue)
+        {
+            if (codexResult.Value is not null)
+            {
+                codexFailures = 0;
+                codexRetryAfter = DateTimeOffset.MinValue;
+                codexRestartPending = false;
+            }
+            else if (codexResult.Error is not null)
+            {
+                codexFailures++;
+                codexRetryAfter = now + FailureBackoff(codexFailures, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30));
+                codexRestartPending = true;
+            }
+        }
+        if (goDue)
+        {
+            if (goResult.Value is not null)
+            {
+                goFailures = 0;
+                goRetryAfter = DateTimeOffset.MinValue;
+            }
+            else if (goResult.Error is OpenCodeGoAuthException)
+            {
+                goAuthFailed = true;
+                goRetryAfter = DateTimeOffset.MaxValue;
+            }
+            else if (goResult.Error is not null)
+            {
+                goFailures++;
+                var initial = goResult.Error is OpenCodeGoRateLimitException ? TimeSpan.FromMinutes(10) : TimeSpan.FromMinutes(5);
+                goRetryAfter = now + FailureBackoff(goFailures, initial, TimeSpan.FromMinutes(30));
+            }
+        }
+        if (claudeDue)
+        {
+            if (claudeResult.Value is not null)
+            {
+                claudeFailures = 0;
+                claudeRetryAfter = DateTimeOffset.MinValue;
+            }
+            else if (claudeResult.Error is ClaudeNotConfiguredException or ClaudeAuthException)
+            {
+                claudeRetryAfter = now + TimeSpan.FromMinutes(30);
+            }
+            else if (claudeResult.Error is not null)
+            {
+                claudeFailures++;
+                var initial = claudeResult.Error is ClaudeRateLimitException ? TimeSpan.FromMinutes(15) : TimeSpan.FromMinutes(5);
+                claudeRetryAfter = now + FailureBackoff(claudeFailures, initial, TimeSpan.FromMinutes(30));
+            }
+        }
+        if (geminiDue)
+        {
+            if (geminiResult.Value is not null)
+            {
+                geminiFailures = 0;
+                geminiRetryAfter = DateTimeOffset.MinValue;
+            }
+            else if (geminiResult.Error is GeminiNotConfiguredException or GeminiAuthException)
+            {
+                geminiRetryAfter = now + TimeSpan.FromMinutes(30);
+            }
+            else if (geminiResult.Error is not null)
+            {
+                geminiFailures++;
+                var initial = geminiResult.Error is GeminiRateLimitException ? TimeSpan.FromMinutes(15) : TimeSpan.FromMinutes(5);
+                geminiRetryAfter = now + FailureBackoff(geminiFailures, initial, TimeSpan.FromMinutes(30));
+            }
+        }
     }
 
     private sealed class FetchResult<T>
@@ -396,7 +499,7 @@ internal sealed class UsageForm : GlassForm
         try { return new(ReadUsage(), null); }
         catch (Exception error)
         {
-            StopCodex();
+            // 실패 시 즉시 종료·재시작하지 않고 백오프가 끝난 뒤 재시작한다.
             return new(default, error);
         }
     }
@@ -1283,7 +1386,7 @@ internal sealed class UsageForm : GlassForm
         var menu = new ContextMenuStrip();
         var toggle = new ToolStripMenuItem("위젯 숨기기", null, (_, _) => ToggleVisibility());
         menu.Items.Add(toggle);
-        menu.Items.Add("새로고침", null, async (_, _) => await RefreshUsageAsync());
+        menu.Items.Add("새로고침", null, async (_, _) => await RefreshUsageAsync(resetBackoff: true));
         menu.Items.Add("사용량 기록·그래프", null, (_, _) => ShowUsageHistory());
         menu.Items.Add("알림 정책…", null, (_, _) => ShowAlertPolicy());
         menu.Items.Add("성능 진단…", null, (_, _) => ShowDiagnostics());
@@ -1295,7 +1398,7 @@ internal sealed class UsageForm : GlassForm
         claudeItem.CheckedChanged += (_, _) => SetService(claude: claudeItem.Checked);
         var goItem = new ToolStripMenuItem("OpenCode Go") { CheckOnClick = true, Checked = settings.ShowOpenCodeGo };
         goItem.CheckedChanged += (_, _) => SetService(go: goItem.Checked);
-        var geminiItem = new ToolStripMenuItem("Gemini") { CheckOnClick = true, Checked = settings.ShowGemini };
+        var geminiItem = new ToolStripMenuItem("Gemini") { CheckOnClick = true, Checked = settings.UseAgy };
         geminiItem.CheckedChanged += (_, _) => SetService(gemini: geminiItem.Checked);
         RefreshServiceMenuAvailability(codexItem, claudeItem, goItem, geminiItem);
         services.DropDownItems.Add(codexItem);
@@ -1345,7 +1448,7 @@ internal sealed class UsageForm : GlassForm
             if (codexItem.Checked != settings.ShowCodex) codexItem.Checked = settings.ShowCodex;
             if (claudeItem.Checked != settings.ShowClaude) claudeItem.Checked = settings.ShowClaude;
             if (goItem.Checked != settings.ShowOpenCodeGo) goItem.Checked = settings.ShowOpenCodeGo;
-            if (geminiItem.Checked != settings.ShowGemini) geminiItem.Checked = settings.ShowGemini;
+            if (geminiItem.Checked != settings.UseAgy) geminiItem.Checked = settings.UseAgy;
             while (monitors.DropDownItems.Count > 0) monitors.DropDownItems[0].Dispose();
             foreach (var screen in Screen.AllScreens)
             {
@@ -1478,6 +1581,7 @@ internal sealed class UsageForm : GlassForm
         public bool ShowClaude { get; set; } = true;
         public bool ShowOpenCodeGo { get; set; } = true;
         public bool ShowGemini { get; set; } = true;
+        public bool UseAgy { get; set; }
         public string? OpenCodeGoKey { get; set; }
         public Dictionary<string, AlertState> Alerts { get; set; } = new();
         public Dictionary<string, long> PaceAlerts { get; set; } = new();
@@ -1494,19 +1598,29 @@ internal sealed class UsageForm : GlassForm
         var previousClaude = settings.ShowClaude;
         var previousGo = settings.ShowOpenCodeGo;
         var previousGemini = settings.ShowGemini;
+        var previousUseAgy = settings.UseAgy;
         if (codex is { } codexValue) settings.ShowCodex = codexValue;
         if (claude is { } claudeValue) settings.ShowClaude = claudeValue;
         if (go is { } goValue) settings.ShowOpenCodeGo = goValue;
-        if (gemini is { } geminiValue) settings.ShowGemini = geminiValue;
+        if (gemini is { } geminiValue)
+        {
+            settings.ShowGemini = geminiValue;
+            settings.UseAgy = geminiValue;
+        }
         if (!SavePosition())
         {
             settings.ShowCodex = previousCodex;
             settings.ShowClaude = previousClaude;
             settings.ShowOpenCodeGo = previousGo;
             settings.ShowGemini = previousGemini;
+            settings.UseAgy = previousUseAgy;
             status.Text = "설정 저장 실패";
             return;
         }
+        if (codex == true) { codexFailures = 0; codexRetryAfter = DateTimeOffset.MinValue; }
+        if (claude == true) { claudeFailures = 0; claudeRetryAfter = DateTimeOffset.MinValue; }
+        if (go == true) { goFailures = 0; goRetryAfter = DateTimeOffset.MinValue; }
+        if (gemini == true) { geminiFailures = 0; geminiRetryAfter = DateTimeOffset.MinValue; }
         status.Text = StatusText();
         RenderBoard();
         UpdateForecast();
@@ -1553,12 +1667,16 @@ internal sealed class UsageForm : GlassForm
         var previousAuth = goAuthFailed;
         var previousStale = goStale;
         var previousRateLimit = goRateLimited;
+        var previousRetry = goRetryAfter;
+        var previousFailures = goFailures;
         settings.OpenCodeGoKey = protectedKey;
         goApiKey = value;
         goAuthFailed = false;
         goWindows = windows;
         goStale = false;
         goRateLimited = false;
+        goRetryAfter = DateTimeOffset.MinValue;
+        goFailures = 0;
         if (!SavePosition())
         {
             settings.OpenCodeGoKey = previousKey;
@@ -1567,6 +1685,8 @@ internal sealed class UsageForm : GlassForm
             goAuthFailed = previousAuth;
             goStale = previousStale;
             goRateLimited = previousRateLimit;
+            goRetryAfter = previousRetry;
+            goFailures = previousFailures;
             RenderBoard();
             FitUsageLayout();
             return "설정 저장 실패";
@@ -1589,12 +1709,16 @@ internal sealed class UsageForm : GlassForm
         var previousAuth = goAuthFailed;
         var previousStale = goStale;
         var previousRateLimit = goRateLimited;
+        var previousRetry = goRetryAfter;
+        var previousFailures = goFailures;
         settings.OpenCodeGoKey = null;
         goApiKey = null;
         goWindows = null;
         goAuthFailed = false;
         goStale = false;
         goRateLimited = false;
+        goRetryAfter = DateTimeOffset.MinValue;
+        goFailures = 0;
         if (!SavePosition())
         {
             settings.OpenCodeGoKey = previousKey;
@@ -1603,6 +1727,8 @@ internal sealed class UsageForm : GlassForm
             goAuthFailed = previousAuth;
             goStale = previousStale;
             goRateLimited = previousRateLimit;
+            goRetryAfter = previousRetry;
+            goFailures = previousFailures;
             status.Text = "설정 저장 실패";
             return "설정 저장 실패";
         }
@@ -1691,7 +1817,7 @@ internal sealed class UsageForm : GlassForm
             SaveGoKeyAsync, ClearGoKey, GoKeyStatusText(),
             settings.ShowClaude, value => SetService(claude: value),
             availability.Codex, availability.Claude, availability.Go,
-            settings.ShowGemini, value => SetService(gemini: value), availability.Gemini);
+            settings.UseAgy, value => SetService(gemini: value), availability.Gemini);
         var area = Screen.FromControl(this).WorkingArea;
         var x = Math.Min(Right - picker.Width, area.Right - picker.Width - 8);
         var y = Bottom + 6;
@@ -1868,8 +1994,9 @@ internal sealed class UsageForm : GlassForm
             goCheck.CheckedChanged += (_, _) => onGoChange(goCheck.Checked);
             layout.Controls.Add(goCheck);
 
-            geminiCheck.Text = "Gemini";
+            geminiCheck.Text = "Gemini (agy 사용)";
             StyleCheck(geminiCheck, geminiEnabled);
+            geminiCheck.AccessibleName = "Gemini (agy 사용)";
             geminiCheck.Margin = new Padding(0, 0, 0, 12);
             if (onGeminiChange is not null) geminiCheck.CheckedChanged += (_, _) => onGeminiChange(geminiCheck.Checked);
             layout.Controls.Add(geminiCheck);
@@ -1953,7 +2080,7 @@ internal sealed class UsageForm : GlassForm
             goCheck.Enabled = goAvailable;
             goCheck.Text = goAvailable ? "OpenCode Go" : "OpenCode Go (API 키 필요)";
             geminiCheck.Enabled = geminiAvailable;
-            geminiCheck.Text = geminiAvailable ? "Gemini" : "Gemini (CLI 설치 필요)";
+            geminiCheck.Text = geminiAvailable ? "Gemini (agy 사용)" : "Gemini (CLI 설치 필요)";
         }
 
         private static void StyleCheck(CheckBox check, bool value)
@@ -2005,11 +2132,5 @@ internal sealed class UsageForm : GlassForm
             return;
         }
         base.WndProc(ref m);
-    }
-
-    private static class Native
-    {
-        [DllImport("kernel32.dll")] internal static extern IntPtr GetCurrentProcess();
-        [DllImport("psapi.dll")] internal static extern bool EmptyWorkingSet(IntPtr process);
     }
 }

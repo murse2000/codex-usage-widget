@@ -716,7 +716,7 @@ internal static class Program
             var codex = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "Codex");
             var claude = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "Claude");
             var go = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "OpenCode Go");
-            var gemini = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "Gemini");
+            var gemini = layout.Controls.OfType<CheckBox>().Single(check => check.Text == "Gemini (agy 사용)");
             Check(codex.Enabled && claude.Enabled && go.Enabled && gemini.Enabled, "설치·키가 있으면 서비스 선택 가능");
             picker.Close();
         }
@@ -775,7 +775,7 @@ internal static class Program
                 var codex = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "Codex");
                 var claude = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "Claude");
                 var go = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "OpenCode Go");
-                var gemini = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "Gemini");
+                var gemini = layout.Controls.OfType<CheckBox>().Single(control => control.Text == "Gemini (agy 사용)");
                 var keyBox = layout.Controls.OfType<TextBox>().Single();
                 var keyButtons = layout.Controls.OfType<FlowLayoutPanel>().Single(panel => panel != layout);
                 Check(slider.Bottom + slider.Margin.Bottom <= topMost.Top && topMost.Bottom + topMost.Margin.Bottom <= startup.Top,
@@ -911,6 +911,7 @@ internal static class Program
         Check((bool)settingsType.GetProperty("ShowClaude")!.GetValue(oldSettings)!, "기존 설정에는 Claude 표시 기본값 유지");
         Check((bool)settingsType.GetProperty("ShowOpenCodeGo")!.GetValue(oldSettings)!, "기존 설정에는 OpenCode Go 표시 기본값 유지");
         Check((bool)settingsType.GetProperty("ShowGemini")!.GetValue(oldSettings)!, "기존 설정에는 Gemini 표시 기본값 유지");
+        Check(!(bool)settingsType.GetProperty("UseAgy")!.GetValue(oldSettings)!, "기존 설정에는 agy 사용 기본값 꺼짐");
         Check(settingsType.GetProperty("OpenCodeGoKey")!.GetValue(oldSettings) is null, "기존 설정에는 API 키 없음");
         Check(form.Region is { } region && !region.IsVisible(0, 0) && region.IsVisible(form.ClientSize.Width / 2, form.ClientSize.Height / 2), "메인 창 둥근 모서리와 클릭 영역");
         var header = form.Controls.OfType<Panel>().First();

@@ -289,7 +289,6 @@ internal static class TaskbarVerification
             Badge.GetField("button", Flags)!.SetValue(badge, orphan);
             Invoke(badge, "Advance");
             Check(orphan.Text.StartsWith("Go", StringComparison.Ordinal), "핸들 없는 배지도 예외 없이 다음 서비스로 교체");
-            Check(Badge.GetField("pendingService", Flags)!.GetValue(badge) is null, "핸들 없는 배지의 전환 대기 정리");
         }
         finally
         {

@@ -3,6 +3,7 @@ using CodexUsageWidget;
 internal static class HistoryVerification
 {
     private static int checks;
+    private static DateTimeOffset sampleBase;
 
     public static void Run()
     {
@@ -11,7 +12,9 @@ internal static class HistoryVerification
         Directory.CreateDirectory(directory);
         try
         {
-            var now = new DateTimeOffset(2026, 11, 25, 12, 0, 0, TimeSpan.Zero);
+            var now = new DateTimeOffset(DateTimeOffset.UtcNow.Year, DateTimeOffset.UtcNow.Month,
+                DateTimeOffset.UtcNow.Day, 12, 0, 0, TimeSpan.Zero);
+            sampleBase = now;
             var store = new UsageHistoryStore(directory);
             var old = new UsageHistoryPoint(now.AddDays(-31).ToUnixTimeSeconds(), "Codex", "300", "5시간", 50, 1);
             var first = new UsageHistoryPoint(now.AddHours(-2).ToUnixTimeSeconds(), "Codex", "300", "5시간", 80, 100);
@@ -23,7 +26,7 @@ internal static class HistoryVerification
             store.Record(new[] { old, first, second, third, fourth });
             Check(!File.Exists(oldFile), "30일보다 오래된 히스토리 파일 정리");
 
-            File.AppendAllText(Path.Combine(directory, "history-20261125.jsonl"), "{broken json\n");
+            File.AppendAllText(Path.Combine(directory, $"history-{now:yyyyMMdd}.jsonl"), "{broken json\n");
             var loaded = store.Load(TimeSpan.FromDays(30), now);
             Check(loaded.Count == 4, "보관 기간 밖 기록과 손상 줄 제외");
             Check(loaded.All(point => point.TimestampUtc >= now.AddDays(-30).ToUnixTimeSeconds()), "30일 이전 기록 제외");
@@ -188,7 +191,7 @@ internal static class HistoryVerification
 
     private static UsageHistoryPoint Sample(int minute, int remaining, long resetsAt = 100,
         string label = "5시간", string service = "Codex", string key = "300")
-        => new(new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.Zero).AddMinutes(minute).ToUnixTimeSeconds(),
+        => new(new DateTimeOffset(sampleBase.Year, sampleBase.Month, sampleBase.Day, 10, 0, 0, TimeSpan.Zero).AddMinutes(minute).ToUnixTimeSeconds(),
             service, key, label, remaining, resetsAt);
 
     private static int CountNonWhite(Bitmap bitmap)

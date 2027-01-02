@@ -66,7 +66,7 @@ internal sealed class TaskbarBadge : IDisposable
 
     private const float BadgeFontSize = 8.5f;
     private const int Columns = 3;
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 10000 };
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 30000 };
     private readonly System.Windows.Forms.Timer rainbowTimer = new() { Interval = 90 };
     private readonly System.Windows.Forms.Timer rotationTimer = new() { Interval = 6000 };
     private readonly ToolTip toolTip = new()
@@ -96,6 +96,15 @@ internal sealed class TaskbarBadge : IDisposable
     private bool stale;
     private int stateVersion;
     private string? monitor;
+    private static readonly TimeSpan UiaRefreshInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan SlowUiaBackoff = TimeSpan.FromMinutes(3);
+    private IntPtr cachedUiaTaskbar;
+    private string? cachedUiaMonitor;
+    private int cachedUiaVersion = -1;
+    private string cachedUiaSignature = "";
+    private List<Rectangle> cachedUiaOccupied = new();
+    private DateTimeOffset lastUiaRefresh = DateTimeOffset.MinValue;
+    private TimeSpan lastUiaDuration;
     internal long? LastQueryMilliseconds { get; private set; }
     internal DateTimeOffset? LastQueryAt { get; private set; }
 
@@ -320,7 +329,7 @@ internal sealed class TaskbarBadge : IDisposable
             LayoutProbe probe;
             try
             {
-                probe = await OnSta(() => ReadLayout(target));
+                probe = await OnSta(() => ReadLayoutSmart(target));
             }
             finally
             {
@@ -601,6 +610,130 @@ internal sealed class TaskbarBadge : IDisposable
 
     private static string ValueText(int remaining, bool stale) => $"{remaining}%{(stale ? " !" : "")}";
 
+    /// <summary>
+    /// 평소에는 Win32 자식 창 열거로 레이아웃을 갱신하고, Explorer UIA 열거는
+    /// 60초마다 또는 배지 데이터·작업표시줄 창 구성이 바뀔 때만 수행한다.
+    /// </summary>
+    private LayoutProbe ReadLayoutSmart(string? monitorName)
+    {
+        var screen = Screen.AllScreens.FirstOrDefault(item => item.DeviceName == monitorName) ?? Screen.PrimaryScreen!;
+        var taskbar = Native.FindWindow("Shell_TrayWnd", null);
+        if (taskbar == IntPtr.Zero || Screen.FromHandle(taskbar).DeviceName != screen.DeviceName)
+        {
+            taskbar = IntPtr.Zero;
+            while ((taskbar = Native.FindWindowEx(IntPtr.Zero, taskbar, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+                if (Screen.FromHandle(taskbar).DeviceName == screen.DeviceName) break;
+        }
+        if (taskbar == IntPtr.Zero || !Native.IsWindow(taskbar) || !Native.IsWindowVisible(taskbar))
+            return new(null, false);
+        try
+        {
+            using var context = new DpiContext(taskbar);
+            if (!Native.GetWindowRect(taskbar, out var bounds) || bounds.Width <= bounds.Height || bounds.Height < 20)
+                return new(null, false);
+            var area = bounds.Rectangle;
+            var dpi = (int)Native.GetDpiForWindow(taskbar);
+            var win32 = ReadWin32Occupied(taskbar, area, out var signature);
+            var sameTaskbar = taskbar == cachedUiaTaskbar && monitorName == cachedUiaMonitor;
+            var interval = lastUiaDuration.TotalMilliseconds > 2000 ? SlowUiaBackoff : UiaRefreshInterval;
+            var now = DateTimeOffset.UtcNow;
+            var refreshUia = !sameTaskbar || stateVersion != cachedUiaVersion
+                || signature != cachedUiaSignature || now - lastUiaRefresh >= interval;
+            if (refreshUia)
+            {
+                var watch = Stopwatch.StartNew();
+                var uia = ReadUiaOccupied(taskbar, area);
+                watch.Stop();
+                lastUiaDuration = watch.Elapsed;
+                if (uia is not null)
+                {
+                    cachedUiaOccupied = uia;
+                    cachedUiaTaskbar = taskbar;
+                    cachedUiaMonitor = monitorName;
+                    cachedUiaVersion = stateVersion;
+                    cachedUiaSignature = signature;
+                    lastUiaRefresh = DateTimeOffset.UtcNow;
+                }
+                else if (!sameTaskbar || cachedUiaOccupied.Count == 0)
+                {
+                    return new(null, true);
+                }
+            }
+            var occupied = new List<Rectangle>(win32.Count + cachedUiaOccupied.Count);
+            occupied.AddRange(win32);
+            occupied.AddRange(cachedUiaOccupied);
+            var layout = new Layout(taskbar, area, dpi, occupied.ToArray());
+            return IsUsableLayout(layout) ? new(layout, false) : new(null, false);
+        }
+        catch (Exception error) when (error is COMException or ElementNotAvailableException or InvalidOperationException or Win32Exception or ArgumentException)
+        {
+            return new(null, true);
+        }
+    }
+
+    private static List<Rectangle>? ReadUiaOccupied(IntPtr taskbar, Rectangle bounds)
+    {
+        try
+        {
+            var root = AutomationElement.FromHandle(taskbar);
+            var condition = new AndCondition(
+                new PropertyCondition(AutomationElement.IsOffscreenProperty, false),
+                new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Group),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Image)));
+            var occupied = new List<Rectangle>();
+            using (LayoutCache.Activate())
+            {
+                var elements = root.FindAll(TreeScope.Descendants, condition);
+                foreach (AutomationElement element in elements)
+                {
+                    if (element.Cached.ProcessId == Environment.ProcessId) continue;
+                    var rect = element.Cached.BoundingRectangle;
+                    if (rect.IsEmpty) continue;
+                    var item = Rectangle.FromLTRB((int)Math.Floor(rect.Left), (int)Math.Floor(rect.Top),
+                        (int)Math.Ceiling(rect.Right), (int)Math.Ceiling(rect.Bottom));
+                    if (item.Width > bounds.Width * 3 / 4) continue;
+                    if (item.IntersectsWith(bounds)) occupied.Add(item);
+                }
+            }
+            if (occupied.Count == 0) return null;
+            var tray = Native.FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
+            if (tray != IntPtr.Zero && Native.GetWindowRect(tray, out var trayBounds)) occupied.Add(trayBounds.Rectangle);
+            return occupied;
+        }
+        catch (Exception error) when (error is COMException or ElementNotAvailableException or InvalidOperationException or Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private static List<Rectangle> ReadWin32Occupied(IntPtr taskbar, Rectangle bounds, out string signature)
+    {
+        var items = new List<Rectangle>();
+        var ownProcess = (uint)Environment.ProcessId;
+        Native.EnumChildWindows(taskbar, (window, _) =>
+        {
+            if (!Native.IsWindowVisible(window)) return true;
+            Native.GetWindowThreadProcessId(window, out var processId);
+            if (processId == ownProcess) return true;
+            if (!Native.GetWindowRect(window, out var rect)) return true;
+            var item = rect.Rectangle;
+            if (item.Width <= 0 || item.Height <= 0) return true;
+            if (item.Width > bounds.Width * 3 / 4) return true;
+            if (!item.IntersectsWith(bounds)) return true;
+            items.Add(item);
+            return true;
+        }, IntPtr.Zero);
+        signature = string.Join(";", items.Select(item => $"{item.Left},{item.Top},{item.Right},{item.Bottom}")
+            .OrderBy(value => value, StringComparer.Ordinal));
+        return items.Distinct().ToList();
+    }
+
     internal static LayoutProbe ReadLayout(string? monitor)
     {
         var screen = Screen.AllScreens.FirstOrDefault(item => item.DeviceName == monitor) ?? Screen.PrimaryScreen!;
@@ -646,9 +779,10 @@ internal sealed class TaskbarBadge : IDisposable
             }
             // 시작 메뉴가 열리면 UIA에서 작업표시줄 자식이 잠시 0개로 보인다. 숨기지 말고 마지막 배치를 유지한다.
             if (occupied.Count == 0) return new(null, true);
+            foreach (var item in ReadWin32Occupied(taskbar, bounds.Rectangle, out _)) occupied.Add(item);
             var tray = Native.FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
             if (tray != IntPtr.Zero && Native.GetWindowRect(tray, out var trayBounds)) occupied.Add(trayBounds.Rectangle);
-            var layout = new Layout(taskbar, bounds.Rectangle, (int)Native.GetDpiForWindow(taskbar), occupied.ToArray());
+            var layout = new Layout(taskbar, bounds.Rectangle, (int)Native.GetDpiForWindow(taskbar), occupied.Distinct().ToArray());
             return IsUsableLayout(layout) ? new(layout, false) : new(null, false);
         }
         catch (Exception error) when (error is COMException or ElementNotAvailableException or InvalidOperationException or Win32Exception)
@@ -948,6 +1082,9 @@ internal sealed class TaskbarBadge : IDisposable
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string? title);
         [DllImport("user32.dll")] internal static extern bool IsWindow(IntPtr window);
         [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr window);
+        internal delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
+        [DllImport("user32.dll")] internal static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc callback, IntPtr parameter);
+        [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
         [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr window, out Rect rectangle);
         [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(IntPtr window);
         [DllImport("user32.dll")] internal static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
